@@ -2,6 +2,8 @@
 
 > A small, readable alternative to CCleaner-style cleaners for the job most people actually need: **safely clearing caches, temp files and leftovers, and seeing what you got back** — with no installer, no ads, no telemetry and no registry "optimizers".
 
+> **[New to this? Plain-English Guide & Comparison vs CCleaner](docs/WHY_PC_CLEANUP.md)**: what it does in everyday words, and how it compares to CCleaner, BleachBit and Storage Sense.
+
 ![cleanup --dry-run on Linux](assets/preview.png)
 <sub>Example output of `cleanup --dry-run` on Linux (stacked before/after disk bars, biggest folders, system health panel).</sub>
 
