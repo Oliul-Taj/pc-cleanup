@@ -1,0 +1,31 @@
+@echo off
+REM  install.bat - makes "cleanup" work in every cmd / PowerShell window.
+REM  Copies the tool to C:\Tools\cleanup and adds that folder to the system PATH.
+REM  Uninstall:  install.bat /uninstall
+net session >nul 2>&1
+if errorlevel 1 (
+  if /i "%~1"=="/uninstall" (
+    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList '/uninstall' -Verb RunAs"
+  ) else (
+    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+  )
+  exit /b
+)
+set "DEST=C:\Tools\cleanup"
+if /i "%~1"=="/uninstall" goto uninstall
+if not exist "%DEST%" mkdir "%DEST%"
+copy /Y "%~dp0cleanup-core.ps1" "%DEST%\" >nul
+copy /Y "%~dp0cleanup.cmd" "%DEST%\" >nul
+if exist "%~dp0README.txt" copy /Y "%~dp0README.txt" "%DEST%\" >nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath '%DEST%' | Unblock-File; $d='%DEST%'; $p=[Environment]::GetEnvironmentVariable('Path','Machine'); if (($p -split ';') -notcontains $d) { [Environment]::SetEnvironmentVariable('Path', ($p.TrimEnd(';') + ';' + $d), 'Machine'); Write-Host ('Added ' + $d + ' to the system PATH') } else { Write-Host ('PATH already contains ' + $d) }"
+echo.
+echo Installed to %DEST%.  Open a NEW terminal (cmd or PowerShell) and type:  cleanup
+pause
+exit /b
+
+:uninstall
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$d='%DEST%'; $p=[Environment]::GetEnvironmentVariable('Path','Machine'); $n=(($p -split ';') | Where-Object { $_ -and $_ -ne $d }) -join ';'; [Environment]::SetEnvironmentVariable('Path', $n, 'Machine'); Write-Host ('Removed ' + $d + ' from the system PATH')"
+if exist "%DEST%" rmdir /s /q "%DEST%"
+echo Uninstalled.
+pause
+exit /b

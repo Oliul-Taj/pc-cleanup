@@ -1,0 +1,68 @@
+name: Build Windows cleanup.exe
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version number to stamp on the exe (e.g. 2.0.0)'
+        required: false
+        default: '2.0.0'
+
+permissions:
+  contents: write   # needed to attach files to a GitHub Release
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the version
+        id: ver
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/v*') { $v = $env:GITHUB_REF_NAME.TrimStart('v') }
+          elseif ('${{ github.event.inputs.version }}') { $v = '${{ github.event.inputs.version }}' }
+          else { $v = '2.0.0' }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Version: $v"
+
+      - name: Build cleanup.exe
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File windows\build-exe.ps1 -Version "${{ steps.ver.outputs.version }}" -Output "$PWD\dist\cleanup.exe"
+
+      - name: Smoke test
+        shell: powershell
+        run: |
+          $out = & .\dist\cleanup.exe --version
+          Write-Host $out
+          if ($out -notmatch '^cleanup \d') { throw "unexpected --version output: $out" }
+
+      - name: Package release files
+        shell: powershell
+        run: |
+          Copy-Item windows\cleanup-core.ps1, windows\cleanup.bat, windows\cleanup.cmd, windows\install.bat, windows\README.txt dist\
+          Compress-Archive -Path dist\cleanup-core.ps1, dist\cleanup.bat, dist\cleanup.cmd, dist\install.bat, dist\README.txt -DestinationPath dist\cleanup-windows-scripts.zip -Force
+          (Get-FileHash dist\cleanup.exe -Algorithm SHA256).Hash.ToLower() + '  cleanup.exe' | Set-Content -Encoding ascii dist\cleanup.exe.sha256
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cleanup-windows
+          path: |
+            dist/cleanup.exe
+            dist/cleanup.exe.sha256
+            dist/cleanup-windows-scripts.zip
+
+      - name: Attach to the GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/cleanup.exe
+            dist/cleanup.exe.sha256
+            dist/cleanup-windows-scripts.zip
+          generate_release_notes: true

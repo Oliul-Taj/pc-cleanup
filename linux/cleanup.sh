@@ -1,0 +1,856 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  cleanup — safe disk cleanup + system health panel for Linux (v2.0)
+#
+#  cleanup              step by step: dry run first, then you choose 1 / 2 / 3 / q
+#  cleanup --dry-run    (-n) only show what WOULD be freed, delete nothing
+#  cleanup --user       (-u) 1) only YOUR caches, junk and trash — no password needed
+#  cleanup --all        (-a) 2) same as --user PLUS system leftovers via sudo: package
+#                            cache, old logs, old snaps, unused kernels (keeps running + one)
+#  cleanup --status          battery / CPU / RAM / GPU health only (read-only, deletes nothing)
+#  cleanup --mem        3) RAM: show what holds memory, then drop kernel caches (sudo, y/N).
+#                            Never closes apps. --mem --dry-run only shows what it would free.
+#  cleanup --protected       review the optional ~/.protected folder (only if it exists)
+#  cleanup --help       (-h)
+#
+#  Never deletes personal files (documents, photos, downloads) or core system files.
+#  Never touched: saved passwords, cookies, logins/sessions, browser history, extensions
+#  (ad blockers), bank/finance apps, app settings, anything on other/removable drives, and
+#  every path you list in $CLEANUP_PROTECT or ~/.config/cleanup/protect.list (one per line).
+#  Browser / editor caches are skipped while that app is running.
+#  After every run: before/after stacked disk bars + folder bars, drawn in the terminal,
+#  then a battery / CPU / RAM / GPU health panel with OK / WARM / HOT badges + suggestions.
+#  Needs: bash, coreutils, python3 (for the charts). Optional: upower, nvidia-smi, sudo.
+# =============================================================================
+set -uo pipefail
+shopt -s nullglob dotglob
+
+# ---- user context (works under sudo too) ------------------------------------
+USER_NAME="${SUDO_USER:-${USER:-$(id -un)}}"
+H="$(getent passwd "$USER_NAME" | cut -d: -f6)"; H="${H:-$HOME}"
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+
+C='\033[0;36m'; G='\033[0;32m'; Y='\033[1;33m'; R='\033[0;31m'; B='\033[1m'; X='\033[0m'
+[ -t 1 ] || { C=; G=; Y=; R=; B=; X=; }
+section() { printf "\n${C}${B}━━ %s ━━${X}\n" "$1"; }
+warn()    { printf "${Y}  ⚠ %s${X}\n" "$*"; }
+info()    { printf "    %s\n" "$*"; }
+# run a command as root (directly when already root, otherwise through sudo)
+as_root() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi; }
+HAVE_PY=1; command -v python3 >/dev/null 2>&1 || HAVE_PY=0
+need_py() { [ "$HAVE_PY" -eq 1 ] || { warn "python3 not found — charts / health panel skipped (install python3)"; return 1; }; }
+
+MEM_DRY=; MODE=dry; DO_USER=1; DO_SYS=1; SYS_ONLY=0; INTERACTIVE=0; NO_REPORT=0
+case "${1:-}" in
+  "")              MODE=dry; INTERACTIVE=1 ;;
+  -n|--dry-run)    MODE=dry ;;
+  -u|--user)       MODE=real; DO_SYS=0 ;;
+  -a|--all)        MODE=real ;;
+  --system-only)   MODE=real; DO_USER=0; SYS_ONLY=1 ;;        # internal (used by --all)
+  --protected)     MODE=protected ;;
+  --status)        MODE=status ;;
+  --mem)           MODE=mem; case "${2:-}" in -n|--dry-run) MEM_DRY=dry ;; esac ;;
+  -h|--help)       sed -n '2,23p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) echo "Unknown option: $1 (try --help)"; exit 1 ;;
+esac
+[ "${2:-}" = "--no-report" ] && NO_REPORT=1
+
+TOTAL=0                                   # bytes freed / would be freed
+FREED_FILE="${CLEANUP_FREED_FILE:-$(mktemp)}"   # "key<TAB>bytes" per deletion, for the chart
+human() { numfmt --to=iec --suffix=B "${1:-0}" 2>/dev/null || echo "${1}B"; }
+size_of() { du -sb --one-file-system -- "$@" 2>/dev/null | awk '{s+=$1} END{print s+0}'; }
+free_b()  { df -B1 --output=avail / | tail -1 | tr -d ' '; }
+# chart bucket for a path: ~/X -> "~/X", /var/... -> "/var"
+bucket() { case "$1" in "$H"/*) local r=${1#"$H"/}; echo "~/${r%%/*}" ;; /*) local r=${1#/}; echo "/${r%%/*}" ;; esac; }
+
+# Protected paths are never deleted by any mode. Sources (all optional):
+#   $CLEANUP_PROTECT (colon-separated), ~/.config/cleanup/protect.list (one path per line),
+#   ~/.protected if it exists, and ~/.cache/huggingface (big ML model downloads).
+PROTECTED_DIR="$H/.protected"
+PROTECT_LIST=("$H/.cache/huggingface")
+[ -d "$PROTECTED_DIR" ] && PROTECT_LIST+=("$PROTECTED_DIR")
+if [ -n "${CLEANUP_PROTECT:-}" ]; then IFS=: read -r -a _pp <<< "$CLEANUP_PROTECT"; PROTECT_LIST+=("${_pp[@]}"); fi
+if [ -f "${XDG_CONFIG_HOME:-$H/.config}/cleanup/protect.list" ]; then
+  while IFS= read -r _l; do
+    case "$_l" in ""|"#"*) ;; *) PROTECT_LIST+=("${_l/#\~/$H}") ;; esac
+  done < "${XDG_CONFIG_HOME:-$H/.config}/cleanup/protect.list"
+fi
+is_protected() { local r p; r=$(readlink -f -- "$1" 2>/dev/null || echo "$1")
+  for p in "${PROTECT_LIST[@]}"; do
+    [ -n "$p" ] || continue
+    case "$r/" in "$p"/*) return 0 ;; esac
+    case "$1/" in "$p"/*) return 0 ;; esac
+  done
+  return 1; }
+# zap LABEL PATH... : delete the given paths (files or whole dirs)
+zap() {
+  local label="$1"; shift; local p list=() s
+  for p in "$@"; do is_protected "$p" && continue; [ -e "$p" ] || [ -L "$p" ] && list+=("$p"); done
+  [ ${#list[@]} -eq 0 ] && return 0
+  s=$(size_of "${list[@]}")
+  if [ "$s" -eq 0 ]; then [ "$MODE" = real ] && rm -rf --one-file-system -- "${list[@]}" 2>/dev/null; return 0; fi
+  TOTAL=$((TOTAL + s)); printf '%s\t%s\n' "$(bucket "${list[0]}")" "$s" >> "$FREED_FILE"
+  printf "  %-46s %8s\n" "$label" "$(human "$s")"
+  [ "$MODE" = real ] && rm -rf --one-file-system -- "${list[@]}" 2>/dev/null
+  return 0
+}
+# zap_in LABEL DIR... : empty the directories but keep them
+zap_in() { local label="$1"; shift; local d items=(); for d in "$@"; do [ -d "$d" ] && items+=("$d"/*); done; zap "$label" "${items[@]}"; }
+# zap_find LABEL FIND-ARGS... : delete whatever find(1) matches (safe with spaces)
+zap_find() { local label="$1"; shift; local found=(); mapfile -d '' -t found < <(find "$@" -print0 2>/dev/null); zap "$label" "${found[@]}"; }
+# running NAME... : true if any of these processes runs for the user
+running() { local n; for n in "$@"; do pgrep -u "$USER_NAME" -x "$n" >/dev/null 2>&1 && return 0; done; return 1; }
+
+# ---- usage snapshot for the ring chart --------------------------------------
+# writes "root<TAB>/dir<TAB>bytes" and "home<TAB>~/dir<TAB>bytes" lines + disk totals
+snapshot() {
+  local out="$1"
+  { df -B1 --output=size,used,avail / | tail -1 | awk '{print "disk\t/\t"$1"\t"$2"\t"$3}'
+    du -x -d1 -B1 / 2>/dev/null | awk -F'\t' '$2!="/"{print "root\t"$2"\t"$1}'
+    du -x -d1 -B1 "$H" 2>/dev/null | awk -F'\t' -v h="$H" '$2!=h{sub(h"/","~/",$2); print "home\t"$2"\t"$1}'
+  } > "$out"
+}
+# =============================================================================
+#  USER PART (runs as you, no sudo)
+# =============================================================================
+user_part() {
+  section "Caches in ~/.cache"
+  zap_in "Thumbnails"                 "$H/.cache/thumbnails"
+  zap    "pip cache"                  "$H/.cache/pip"
+  zap    "npm cache"                  "$H/.npm/_cacache" "$H/.npm/_logs"
+  zap    "yarn / pnpm cache"          "$H/.cache/yarn" "$H/.cache/pnpm"
+  zap    "Go build cache"             "$H/.cache/go-build"
+  zap    "node-gyp / typescript cache" "$H/.cache/node-gyp" "$H/.cache/typescript"
+  zap    "GStreamer / mesa shader cache" "$H/.cache/gstreamer-1.0" "$H/.cache/mesa_shader_cache"
+
+  section "Browsers (cache only — passwords, cookies, logins kept)"
+  if running chrome google-chrome chromium chromium-browser; then
+    warn "Chrome/Chromium is running — skipped (close it and run again)"
+  else
+    zap "Chrome disk cache"    "$H"/.cache/google-chrome/*/Cache "$H"/.cache/google-chrome/*/"Code Cache" "$H"/.cache/google-chrome/*/GPUCache
+    zap "Chrome GPU/SW caches" "$H"/.config/google-chrome/*/GPUCache "$H"/.config/google-chrome/*/"Service Worker"/CacheStorage \
+                               "$H"/.config/google-chrome/*/"Service Worker"/ScriptCache "$H"/.config/google-chrome/{GrShaderCache,ShaderCache,GraphiteDawnCache}
+    zap "Chromium cache"       "$H"/.cache/chromium/*/Cache "$H"/.cache/chromium/*/"Code Cache" "$H"/.config/chromium/*/GPUCache \
+                               "$H"/.config/chromium/*/"Service Worker"/CacheStorage "$H"/snap/chromium/common/.cache/chromium/*/Cache
+  fi
+  if running firefox firefox-bin; then
+    warn "Firefox is running — skipped (close it and run again)"
+  else
+    zap "Firefox cache" "$H"/.cache/mozilla/firefox/*/{cache2,startupCache,thumbnails} \
+                        "$H"/snap/firefox/common/.cache/mozilla/firefox/*/{cache2,startupCache,thumbnails}
+  fi
+
+  section "Apps: Claude, VS Code, Cursor, Antigravity (cache + old logs)"
+  local app dir procs
+  for app in "Claude:claude" "Code:code" "Cursor:cursor" "Antigravity:antigravity"; do
+    dir="$H/.config/${app%%:*}"; procs="${app#*:}"
+    [ -d "$dir" ] || continue
+    if running "$procs" "${procs^}"; then warn "${app%%:*} is running — cache skipped"; continue; fi
+    # Only throw-away cache folders; vm_bundles, sessions, settings are untouched.
+    zap "${app%%:*} cache" "$dir"/{Cache,"Code Cache",GPUCache,DawnGraphiteCache,DawnWebGPUCache,CachedData,CachedExtensionVSIXs,"Service Worker/CacheStorage"} \
+                           "$dir"/Crashpad/{completed,pending}
+    # logs older than 3 days
+    [ -d "$dir/logs" ] && zap_find "${app%%:*} logs (>3 days)" "$dir/logs" -mindepth 1 -maxdepth 1 -mtime +3
+  done
+
+  section "Trash, crash dumps, leftovers"
+  zap_in "Trash" "$H/.local/share/Trash/files" "$H/.local/share/Trash/info" "$H/.local/share/Trash/expunged"
+  zap_find "Your crash dumps in /var/crash" /var/crash -maxdepth 1 -user "$USER_NAME" -type f
+  zap ".xsession-errors.old"   "$H/.xsession-errors.old"
+
+  section "Broken symlinks"
+  # Only in your own folders. Links into removable/other drives (/run/media, /media, /mnt)
+  # are kept — they are just "offline" while the drive is unmounted.
+  local l t n=0
+  while IFS= read -r -d '' l; do
+    t=$(readlink "$l"); case "$t" in /run/media/*|/media/*|/mnt/*) continue ;; esac
+    case "$(basename "$l")" in Singleton*) continue ;; esac
+    n=$((n+1)); info "broken: $l -> $t"; [ "$MODE" = real ] && rm -f -- "$l"
+  done < <(find "$H" "$H"/{Desktop,Documents,Downloads,Pictures,Music,Videos,Templates} "$H/.local/bin" "$H/.local/share/applications" \
+             -maxdepth 1 -xtype l -print0 2>/dev/null)
+  [ $n -eq 0 ] && info "none"
+}
+
+# =============================================================================
+#  SYSTEM PART (needs root; --all re-runs this script with sudo --system-only)
+# =============================================================================
+sys_part() {
+  local AS=""; [ "$(id -u)" -eq 0 ] || AS="(estimate) "
+  if command -v apt-get >/dev/null 2>&1; then
+  section "${AS}APT"
+  zap "APT package cache" /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/* /var/cache/apt/*.bin
+  if [ "$MODE" = real ]; then
+    apt-get clean -y >/dev/null
+    apt-get autoremove --purge -y 2>&1 | grep -E '^(Removing|Purging)' | sed 's/^/    /'
+  else
+    apt-get -s autoremove --purge 2>/dev/null | awk '/^Purg|^Remv/{print "    would remove: " $2}'
+  fi
+
+  section "${AS}Old kernels (keep running + newest one)"
+  local run base v keep=() vers=() pk=()
+  run=$(uname -r); base=${run%-generic}
+  mapfile -t vers < <(dpkg-query -W -f='${Package} ${db:Status-Abbrev}\n' 'linux-image-[0-9]*' 2>/dev/null \
+                      | awk '$2=="ii"{sub("linux-image-","",$1); sub("-generic$","",$1); print $1}' | sort -uV)
+  keep=("$base"); for v in $(printf '%s\n' "${vers[@]}" | sort -rV); do [ "$v" != "$base" ] && { keep+=("$v"); break; }; done
+  for v in "${vers[@]}"; do
+    printf '%s\n' "${keep[@]}" | grep -qx "$v" && continue
+    mapfile -t -O "${#pk[@]}" pk < <(dpkg-query -W -f='${Package} ${db:Status-Abbrev}\n' "linux-*$v*" 2>/dev/null | awk '$2 ~ /^[ir]/{print $1}')
+  done
+  info "installed: ${vers[*]:-?}  | running: $base  | keeping: ${keep[*]}"
+  if [ ${#pk[@]} -gt 0 ]; then
+    info "remove: ${pk[*]}"
+    [ "$MODE" = real ] && apt-get purge -y "${pk[@]}" >/dev/null 2>&1
+  else info "nothing to remove"; fi
+
+  section "${AS}Orphaned /boot and kdump initrd files"
+  local f ver
+  for f in /boot/initrd.img-* /var/lib/kdump/initrd.img-*; do
+    ver=${f##*/initrd.img-}
+    [ -e "/boot/vmlinuz-$ver" ] || zap "orphan $(basename "$f") ($(dirname "$f"))" "$f"
+  done
+  for f in /var/lib/kdump/vmlinuz-*; do ver=${f##*/vmlinuz-}; [ -e "/boot/vmlinuz-$ver" ] || zap "orphan kdump vmlinuz-$ver" "$f"; done
+
+  else
+    section "${AS}Package cache"
+    if command -v dnf >/dev/null 2>&1; then
+      zap_in "dnf package cache" /var/cache/dnf /var/cache/libdnf5
+    elif command -v pacman >/dev/null 2>&1 && command -v paccache >/dev/null 2>&1; then
+      if [ "$MODE" = real ]; then paccache -rk2 2>&1 | sed 's/^/    /'; else paccache -dk2 2>&1 | sed 's/^/    /'; fi
+    elif command -v zypper >/dev/null 2>&1; then
+      zap_in "zypper package cache" /var/cache/zypp/packages
+    else info "no supported package manager found (apt / dnf / pacman+paccache / zypper) — skipped"; fi
+  fi
+
+  if command -v journalctl >/dev/null 2>&1; then
+  section "${AS}Journal logs (keep 7 days)"
+  info "$(journalctl --disk-usage 2>/dev/null)"
+  [ "$MODE" = real ] && journalctl --vacuum-time=7d 2>&1 | tail -1 | sed 's/^/    /'
+  fi
+  zap_find "Rotated logs older than 7 days (/var/log)" /var/log -type f \( -name '*.gz' -o -name '*.[0-9]' \) -mtime +7
+
+  if command -v snap >/dev/null 2>&1; then
+  section "${AS}Snaps"
+  local name rev
+  while read -r name rev; do
+    local sf="/var/lib/snapd/snaps/${name}_${rev}.snap"
+    printf "  %-46s %8s\n" "disabled snap $name (rev $rev)" "$(human "$(size_of "$sf")")"
+    TOTAL=$((TOTAL + $(size_of "$sf"))); printf '/var\t%s\n' "$(size_of "$sf")" >> "$FREED_FILE"
+    [ "$MODE" = real ] && snap remove "$name" --revision="$rev" >/dev/null 2>&1
+  done < <(snap list --all 2>/dev/null | awk '/disabled/{print $1, $3}')
+  [ "$MODE" = real ] && snap set system refresh.retain=2 && info "snap refresh.retain = 2 (keeps only 1 old copy per snap)"
+  # Seed = factory copies used once at install. Safe to drop only when seeding has
+  # finished; files that are hard-linked into /var/lib/snapd/snaps free nothing, so keep them.
+  if snap debug seeding 2>/dev/null | grep -q 'seeded: *true'; then
+    local seed=() s
+    for s in /var/lib/snapd/seed/snaps/*.snap; do [ "$(stat -c %h "$s")" -eq 1 ] && seed+=("$s"); done
+    zap "snap seed (install-time copies)" "${seed[@]}"
+  else info "snap seeding not finished — seed kept"; fi
+  fi
+
+  section "${AS}Crash reports and temp files (>7 days)"
+  zap_find "/var/crash (system + other users)" /var/crash -mindepth 1 -maxdepth 1 ! -user "$USER_NAME"
+  zap_find "/tmp, /var/tmp files older than 7 days" /tmp /var/tmp -xdev -mindepth 1 -type f -mtime +7 \
+        ! -path '*/systemd-private-*' ! -path '*/.X11-unix/*' ! -path '*/.ICE-unix/*'
+}
+
+# =============================================================================
+#  TERMINAL DISK CHART (pure python3 stdlib, drawn with ANSI colours in the terminal)
+# =============================================================================
+make_report() {   # make_report BEFORE_SNAPSHOT AFTER_SNAPSHOT|"" MODE
+  need_py || return 0
+  local color=1; { [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; } || color=0
+  COLS=$(tput cols 2>/dev/null || echo 80) python3 - "$1" "${2:-}" "$FREED_FILE" "$3" "$color" <<'PY'
+import sys, os, math, collections
+before_f, after_f, freed_f, mode, color = sys.argv[1:6]; color = color == "1"
+cols = int(os.environ.get("COLS", "80") or 80)
+def load(f):
+    d = {"root": {}, "home": {}, "disk": None}
+    for line in open(f):
+        p = line.rstrip("\n").split("\t")
+        if p[0] == "disk": d["disk"] = tuple(int(x) for x in p[2:5])
+        elif len(p) == 3 and p[2].isdigit(): d[p[0]][p[1]] = int(p[2])
+    return d
+B = load(before_f)
+freed = collections.Counter()
+for line in open(freed_f):
+    k, v = line.rstrip("\n").split("\t"); freed[k] += int(v)
+if after_f: A = load(after_f)
+else:                                   # dry run: after = before minus what would be freed
+    A = {"root": dict(B["root"]), "home": dict(B["home"])}
+    for k, v in freed.items():
+        if k.startswith("~/"):
+            A["home"][k] = max(0, A["home"].get(k, 0) - v); A["root"]["/home"] = max(0, A["root"].get("/home", 0) - v)
+        else: A["root"][k] = max(0, A["root"].get(k, 0) - v)
+    t = sum(freed.values()); s_, u_, a_ = B["disk"]; A["disk"] = (s_, u_ - t, a_ + t)
+GB = 1024**3
+def fmt(b): return f"{b/GB:.1f}G" if b >= GB / 10 else f"{b/1024**2:.0f}M"
+PAL = {"/home": 33, "/usr": 76, "/var": 208, "/opt": 178, "/boot": 76, "/snap": 167, "other": 220, "free": 255}   # blue green orange yellow white
+def segs(D):
+    size, used, avail = D["disk"]
+    top = [(k, D["root"].get(k, 0)) for k in ("/home", "/usr", "/var")]
+    top.append(("other", max(0, used - sum(v for _, v in top))))
+    return [(k, v) for k, v in top if v > 0] + [("free", avail)], size
+def fg(c): return f"\033[38;5;{c}m" if color else ""
+def bg(c): return f"\033[48;5;{c}m" if color else ""
+RST = "\033[0m" if color else ""
+PAL_B = {"/home": 25, "/usr": 28, "/var": 166, "other": 178, "free": 244}   # Before: darker shades
+PAL_A = {"/home": 75, "/usr": 77, "/var": 214, "other": 227, "free": 250}   # After: lighter shades (also legend)
+SEGLAB = {"/home": "/home", "/usr": "/usr", "/var": "/var", "other": "/other", "free": "/free"}
+def seg_widths(D, W):
+    """cells per part (/home /usr /var /other /free) by largest remainder; fixed from Before"""
+    sg, size = segs(D); tot = sum(v for _, v in sg) or 1
+    lw = [len(SEGLAB[k]) + 1 for k, _ in sg]        # each part wider than its label (labels never touch)
+    raw = [W * v / tot for _, v in sg]; n = [max(m, int(x)) for m, x in zip(lw, raw)]
+    while sum(n) > W and any(a > m for a, m in zip(n, lw)):
+        j = max(range(len(n)), key=lambda i: n[i] - lw[i]); n[j] -= 1
+    for i in sorted(range(len(n)), key=lambda i: -(raw[i] - int(raw[i]))):
+        if sum(n) >= W: break
+        n[i] += 1
+    return [(k, v, c) for (k, v), c in zip(sg, n)]
+def seg_line(sw, pal, vals=None):
+    """one space between parts; in After each part keeps its Before column, shrunk part ends in dim ░"""
+    ch = {"/home": "H", "/usr": "U", "/var": "V", "other": "O", "free": "."}; parts = []
+    for k, v, n in sw:
+        m = n
+        if vals is not None:
+            a = vals.get(k, 0); m = n if v <= 0 else min(n, round(n * a / v))
+            if a > 0 and m == 0: m = 1
+        parts.append((fg(pal[k]) + "█" * m + RST + fg(238) + "░" * (n - m) + RST) if color else ch[k] * m + "-" * (n - m))
+    return " ".join(parts)
+sb, ub, ab = B["disk"]; sa, ua, aa = A["disk"]
+est = "" if after_f else " (estimate)"
+title = f"Disk /  before → after{est}"
+print(f"\n  {title}")
+W = max(30, min(50, cols - 58)); side = cols - 58 >= 30
+if not side: W = max(30, min(50, cols - 24))
+sw = seg_widths(B, W - (len(segs(B)[0]) - 1))
+legs, leg, ln = [], "   ", 3                     # one legend line (sizes) between Before and After
+for k, v in segs(B)[0]:
+    item = f"{'/' + k if not k.startswith('/') else k} {fmt(v)}"
+    if ln + len(item) + 4 > cols: legs.append(leg); leg, ln = "   ", 3
+    leg += f"{fg(PAL_A[k])}■{RST} {item}   "; ln += len(item) + 5
+legs.append(leg)
+for i, (lab_, D, pal) in enumerate((("Before", B, PAL_B), ("After" + est, A, PAL_A))):
+    s_, u_, a_ = D["disk"]
+    if i:
+        for l_ in legs: print(l_.rstrip())
+    bar_ = seg_line(sw, pal, dict(segs(A)[0]) if i else None)
+    summ = f"{fmt(u_)} used ({100 * u_ / s_:.0f}%) · {fmt(a_)} free"
+    if side: print(f"   {lab_:<17} {bar_}  {summ}")
+    else:                                          # narrow: bars + labels stay together, numbers after
+        print(f"   {lab_:<17} {bar_}")
+        if i: print(f"   {'':<17} before {fmt(B['disk'][1])} used · {fmt(B['disk'][2])} free → after {fmt(u_)} used · {fmt(a_)} free")
+# ---- top folders: horizontal bars, before vs after -------------------------
+BW = max(10, min(30, cols - 46))
+items = [(k, v) for k, v in B["root"].items() if k != "/home"] + list(B["home"].items())
+items = sorted(items, key=lambda x: -x[1])[:10]
+mx = max(v for _, v in items) if items else 1
+print(f"\n  Biggest folders (% of disk){est}:")
+for k, v in items:
+    after = (A["home"] if k.startswith("~/") else A["root"]).get(k, v)
+    n = max(1, round(BW * v / mx)); na = round(BW * after / mx)
+    c = PAL.get(k, 33 if k.startswith("~/") else 245)
+    bar = (fg(c) + "█" * na + RST + fg(c) + "░" * (n - na) + RST) if color else ("#" * na + "-" * (n - na))
+    d = f"  -{fmt(v - after)}" if v - after >= 1024**2 else ""
+    print(f"   {k[:18]:<18} {bar}{' ' * (BW - n)} {fmt(after):>6} {100*after/sb:5.1f}%{d}")
+if freed:
+    print(f"  {'Freed' if after_f else 'Would free'}: {fmt(sum(freed.values()))}" +
+          ("   (░ = part that goes away)" if not after_f else ""))
+PY
+}
+
+# =============================================================================
+#  SYSTEM HEALTH: battery · CPU · GPU (same bar style as the folder chart)
+#  Read-only. Never wakes a sleeping NVIDIA GPU and never loads its driver.
+# =============================================================================
+health_report() {
+  need_py || return 0
+  local color=1; { [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; } || color=0
+  COLS=$(tput cols 2>/dev/null || echo 80) python3 - "$color" <<'PY'
+import os, re, sys, glob, time, subprocess
+color = sys.argv[1] == "1"
+cols = int(os.environ.get("COLS", "80") or 80)
+BW = max(8, min(20, cols - 70))                  # leaves room for the detail text
+def fg(c): return f"\033[38;5;{c}m" if color else ""
+RST = "\033[0m" if color else ""
+OKC, WARNC, BADC, DIM = 76, 178, 196, 238
+GRN, BLU, ORG, CYN = 76, 33, 208, 51
+C_BAT, C_BATH, C_CPU, C_CPUT, C_RAM, C_SWAP, C_IGPU, C_DGPU, C_DGPUT = 83, 28, 220, 39, 203, 160, 250, 243, 69
+# battery light/deep green, CPU yellow, temps blue (badge shows OK/WARM/HOT), RAM red, GPUs light/deep grey
+ICONC = 245                                   # muted grey for the row icons
+import unicodedata
+ICONS = [("Battery health", "♥"), ("Battery", "▮"), ("CPU temp", "♨"), ("CPU", "⚙"), ("RAM", "▤"), ("Swap", "▤"),
+         ("dGPU temp", "♨"), ("iGPU", "◈"), ("dGPU", "◈")]
+def rd(p):
+    try:
+        with open(p) as f: return f.read().strip()
+    except Exception: return None
+def run(cmd, t=3):
+    try: return subprocess.run(cmd, capture_output=True, text=True, timeout=t).stdout
+    except Exception: return ""
+def num(s):
+    m = re.search(r"-?\d+(\.\d+)?", s or ""); return float(m.group()) if m else None
+def bar(frac, c):
+    frac = max(0.0, min(1.0, frac or 0)); n = round(BW * frac)
+    if not color: return "#" * n + "-" * (BW - n)
+    return fg(c) + "█" * n + RST + fg(DIM) + "░" * (BW - n) + RST
+def badge(level, text):
+    c = {"ok": OKC, "warn": WARNC, "bad": BADC, "off": 245}[level]
+    return f"{fg(c)}[{text}]{RST}" + " " * max(0, 8 - len(text))
+vis = lambda s: len(re.sub(r"\033\[[0-9;]*m", "", s))
+alerts = []
+def row(label, b, value, bdg, detail=""):
+    ic = next((v for k, v in ICONS if label.startswith(k)), " ")
+    pad = 1 if unicodedata.east_asian_width(ic) in ("W", "F") else 2   # wide icon (⚡) takes 2 cells
+    line = f"   {fg(ICONC)}{ic}{RST}{' ' * pad}{label[:16]:<16} {b} {value:>6} {bdg}"
+    room = cols - vis(line) - 2
+    if detail and len(detail) <= room:
+        line += "  " + detail
+    elif detail:                                 # narrow terminal: detail on its own line
+        w = max(10, cols - 8); line = line.rstrip() + "\n      " + (detail if len(detail) <= w else detail[:w - 1] + "…")
+    print(line)
+
+print("\n  System health (battery · CPU · RAM · GPU):")
+out = []                                         # rows are printed after the summary line
+S = {}                                           # readings for the suggestions
+
+# ---------------- battery ----------------
+bat = None
+up = run(["upower", "-e"])
+devs = [l.strip() for l in up.splitlines() if "/battery_" in l]
+if devs:
+    path = next((d for d in devs if d.endswith("battery_BAT1")), devs[0])
+    info = {}
+    for l in run(["upower", "-i", path]).splitlines():
+        if ":" in l:
+            k, v = l.split(":", 1); info.setdefault(k.strip(), v.strip())
+    bat = dict(name=path.rsplit("battery_", 1)[-1], pct=num(info.get("percentage")),
+               state=info.get("state", "?"), cap=num(info.get("capacity")),
+               ef=num(info.get("energy-full")), efd=num(info.get("energy-full-design")),
+               rate=num(info.get("energy-rate")), tte=info.get("time to empty"), ttf=info.get("time to full"))
+else:                                            # no upower: fall back to sysfs
+    for p in sorted(glob.glob("/sys/class/power_supply/BAT*")):
+        cf, cfd = num(rd(p + "/charge_full") or rd(p + "/energy_full")), num(rd(p + "/charge_full_design") or rd(p + "/energy_full_design"))
+        bat = dict(name=os.path.basename(p), pct=num(rd(p + "/capacity")), state=(rd(p + "/status") or "?").lower(),
+                   cap=(100 * cf / cfd if cf and cfd else None), ef=None, efd=None, rate=None, tte=None, ttf=None)
+        break
+if bat and bat["pct"] is not None:
+    cyc = num(rd(f"/sys/class/power_supply/{bat['name']}/cycle_count"))
+    p, st = bat["pct"], bat["state"]
+    c = C_BAT if p >= 20 else BADC
+    lvl, txt = ("ok", "OK") if p >= 40 else ("warn", "LOW") if p >= 20 else ("bad", "VERY LOW")
+    if st == "charging": icon, lvl, txt = "⚡ charging", "ok", "CHRG"
+    elif st in ("fully-charged", "full"): icon, lvl, txt = "● full", "ok", "FULL"
+    elif st == "discharging": icon = "▼ on battery"
+    else: icon = st
+    det = icon
+    if bat["rate"]: det += f" · {bat['rate']:.1f} W"
+    if st == "discharging" and bat["tte"]: det += " · ~" + bat['tte'].replace(' hours', ' h').replace(' minutes', ' min') + " left"
+    if st == "charging" and bat["ttf"]: det += " · ~" + bat['ttf'].replace(' hours', ' h').replace(' minutes', ' min') + " to full"
+    if lvl != "ok" and st == "discharging": alerts.append(f"battery {p:.0f}%")
+    if st == "discharging" and (bat["rate"] or 0) > 25:
+        det += " (high drain)"; alerts.append(f"high battery drain {bat['rate']:.0f} W")
+    out.append((f"Battery {bat['name']}", bar(p / 100, c), f"{p:.0f}%", badge(lvl, txt), det))
+    S.update(pct=p, state=st, rate=bat["rate"] or 0)
+    h = bat["cap"]
+    if h is None and bat["ef"] and bat["efd"]: h = 100 * bat["ef"] / bat["efd"]
+    if h is not None:
+        h = min(h, 100.0)
+        lvl, txt, c = (("ok", "GOOD", OKC) if h >= 80 else ("warn", "WORN", WARNC) if h >= 60 else ("bad", "REPLACE", BADC))
+        c = C_BATH if h >= 60 else BADC
+        det = ""
+        if bat["ef"] and bat["efd"]: det = f"{bat['ef']:.1f}/{bat['efd']:.1f} Wh · "
+        det += f"wear {100 - h:.1f}%"
+        if cyc is not None: det += f" · cycles {cyc:.0f}"
+        if lvl != "ok": alerts.append(f"battery health {h:.0f}%")
+        out.append(("Battery health", bar(h / 100, c), f"{h:.1f}%", badge(lvl, txt), det))
+        S["health"] = h
+else:
+    pass                                         # desktop / VM without a battery: no battery rows
+
+# ---------------- CPU ----------------
+def stat():
+    v = [int(x) for x in open("/proc/stat").readline().split()[1:]]
+    return sum(v), v[3] + (v[4] if len(v) > 4 else 0)
+try:
+    t1, i1 = stat(); time.sleep(0.4); t2, i2 = stat()
+    load = 100 * (1 - (i2 - i1) / max(1, t2 - t1))
+except Exception: load = None
+model = "CPU"
+for l in open("/proc/cpuinfo"):
+    if l.startswith("model name"):
+        model = l.split(":", 1)[1].strip(); break
+short = re.sub(r"\((R|TM)\)|CPU|Processor|@.*|Intel|AMD|Core|\d+-Core", "", model)
+short = " ".join(short.split()) or "CPU"
+thr = os.cpu_count() or 1
+fr = [num(rd(p)) for p in glob.glob("/sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq")]
+fr = [f for f in fr if f]
+fmax = num(rd("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"))
+if load is not None:
+    c = C_CPU
+    lvl, txt = ("ok", "OK") if load < 70 else ("warn", "BUSY") if load < 90 else ("bad", "MAXED")
+    det = f"{short} · {thr} threads"
+    if fr: det += f" · {sum(fr) / len(fr) / 1e6:.1f}" + (f"/{fmax / 1e6:.1f}" if fmax else "") + " GHz"
+    out.append(("CPU load", bar(load / 100, c), f"{load:.0f}%", badge(lvl, txt), det))
+pkg = hot = tj = None
+for hw in glob.glob("/sys/class/hwmon/hwmon*"):
+    if rd(hw + "/name") not in ("coretemp", "k10temp", "zenpower"): continue
+    temps = []
+    for lab in glob.glob(hw + "/temp*_label"):
+        b = lab[:-6]; t = num(rd(b + "_input")); L = rd(lab) or ""
+        if t is None: continue
+        t /= 1000
+        if L.startswith(("Package", "Tctl", "Tdie")): pkg = t
+        else: temps.append(t)
+        tj = tj or (num(rd(b + "_crit")) or 0) / 1000 or None
+    hot = max(temps) if temps else None
+    break
+if pkg is None:
+    for z in glob.glob("/sys/class/thermal/thermal_zone*"):
+        if rd(z + "/type") == "x86_pkg_temp": pkg = (num(rd(z + "/temp")) or 0) / 1000
+tj = tj or 100.0
+if pkg is not None:
+    hi = max(pkg, hot or 0)
+    c, lvl, txt = ((OKC, "ok", "OK") if hi < tj - 25 else (WARNC, "warn", "WARM") if hi < tj - 10 else (BADC, "bad", "HOT"))
+    c = C_CPUT
+    det = (f"core {hot:.0f}°C · " if hot else "") + f"max {tj:.0f}°C"
+    tdir = "/sys/devices/system/cpu/cpu0/thermal_throttle/"
+    th = num(rd(tdir + "package_throttle_count")) or 0
+    tms = max(num(rd(tdir + "package_throttle_total_time_ms")) or 0, num(rd(tdir + "core_throttle_total_time_ms")) or 0)
+    up_h = max(0.1, (num(rd("/proc/uptime")) or 3600) / 3600)
+    # micro-throttles (a few ms each) are normal; only flag when the total time is meaningful
+    th_bad = th >= 1000 or tms >= 15000 or tms >= 5000 * up_h
+    if th: det += f" · throttled {th:.0f}× ({tms / 1000:.1f}s)"
+    if th_bad: alerts.append(f"CPU throttled {tms / 1000:.0f}s")
+    if lvl != "ok": alerts.append(f"CPU {hi:.0f}°C")
+    out.append(("CPU temp", bar(hi / tj, c), f"{hi:.0f}°C", badge(lvl, txt), det))
+    S.update(cpu_t=hi, throttle=th, throttle_s=tms / 1000, throttle_bad=th_bad, up_h=up_h, tj=tj)
+
+# ---------------- RAM / swap ----------------
+mi = {}
+for l in open("/proc/meminfo"):
+    k, v = l.split(":", 1); mi[k] = int(v.split()[0]) * 1024
+GBf = lambda b: f"{b / 1024**3:.1f}"
+mt_, ma_ = mi.get("MemTotal", 0), mi.get("MemAvailable", 0)
+if mt_:
+    used = mt_ - ma_; up_ = 100 * used / mt_
+    recl = max(0, mi.get("Cached", 0) + mi.get("Buffers", 0) + mi.get("SReclaimable", 0) - mi.get("Shmem", 0))
+    st_t, st_f = mi.get("SwapTotal", 0), mi.get("SwapFree", 0); sw_u = st_t - st_f
+    sw_p = 100 * sw_u / st_t if st_t else 0
+    c, lvl, txt = ((OKC, "ok", "OK") if up_ < 75 else (WARNC, "warn", "HIGH") if up_ < 90 else (BADC, "bad", "CRITICAL"))
+    c = C_RAM
+    det = f"{GBf(used)}/{GBf(mt_)} GB · {GBf(recl)}G cache"
+    if st_t and sw_p < 10: det += f" · swap {GBf(sw_u)}/{GBf(st_t)}"
+    if up_ >= 85: alerts.append(f"RAM {up_:.0f}%")
+    out.append(("RAM", bar(up_ / 100, c), f"{up_:.0f}%", badge(lvl, txt), det))
+    if st_t and sw_p >= 10:
+        c, lvl, txt = ((OKC, "ok", "OK") if sw_p < 50 else (WARNC, "warn", "HIGH") if sw_p < 80 else (BADC, "bad", "FULL"))
+        c = C_SWAP
+        if sw_p >= 50: alerts.append(f"swap {sw_p:.0f}%")
+        out.append(("Swap", bar(sw_p / 100, c), f"{sw_p:.0f}%", badge(lvl, txt), f"{GBf(sw_u)}/{GBf(st_t)} GB used"))
+    S.update(ram_p=up_, recl=recl, swap_p=sw_p)
+
+# ---------------- GPUs ----------------
+def gpu_name(dev):
+    # name from pci.ids + cached sysfs ids: lspci would read config space and wake a sleeping dGPU
+    ven, did = (rd(dev + "/vendor") or "")[2:], (rd(dev + "/device") or "")[2:]
+    n = None
+    for ids in ("/usr/share/misc/pci.ids", "/usr/share/hwdata/pci.ids"):
+        try:
+            inv = False
+            for l in open(ids, encoding="utf-8", errors="replace"):
+                if l.startswith("#") or not l.strip(): continue
+                if not l.startswith("\t"): inv = l.startswith(ven + "  ")
+                elif inv and l.startswith("\t" + did + "  "): n = l.strip()[6:]; break
+        except OSError: continue
+        if n: break
+    n = n or f"{ven}:{did}"
+    names = re.findall(r"\[([^\]]+)\]", n)
+    n = names[-1] if names else n
+    return re.sub(r"\b(GeForce|Graphics|Mobile)\b", "", n).replace("  ", " ").strip()
+nv_drv_pkg = bool(glob.glob("/lib/modules/" + os.uname().release + "/updates/dkms/nvidia.ko*")) or bool(run(["sh", "-c", "command -v nvidia-smi"]))
+for dev in sorted(glob.glob("/sys/bus/pci/devices/*")):
+    cls = rd(dev + "/class") or ""
+    if not cls.startswith("0x03"): continue
+    slot, vendor = os.path.basename(dev)[5:], rd(dev + "/vendor")
+    drv = os.path.basename(os.path.realpath(dev + "/driver")) if os.path.exists(dev + "/driver") else None
+    rt, ctl = rd(dev + "/power/runtime_status"), rd(dev + "/power/control")
+    name = gpu_name(dev)
+    if vendor == "0x10de":                                        # NVIDIA
+        label = "dGPU " + name.replace("NVIDIA", "").strip()
+        if drv != "nvidia":
+            if nv_drv_pkg:
+                det = "driver installed but not loaded — card can't sleep; reboot"
+                alerts.append("NVIDIA driver not loaded")
+                S["nv_nodrv"] = True
+                out.append((label, bar(0, DIM), "—", badge("warn", "NO DRV"), det))
+            else:
+                out.append((label, bar(0, DIM), "—", badge("off", "NO DRV"), f"driver: {drv or 'none'}"))
+            continue
+        if rt == "suspended":
+            out.append((label, bar(0, DIM), "sleep", badge("ok", "ASLEEP"), "powered off to save power (normal)"))
+            continue
+        q = run(["nvidia-smi", "--query-gpu=temperature.gpu,utilization.gpu,memory.used,memory.total,power.draw,pstate",
+                 "--format=csv,noheader,nounits"], t=4).strip().splitlines()
+        f = [x.strip() for x in q[0].split(",")] if q else []
+        if len(f) < 6:
+            out.append((label, bar(0, DIM), "awake", badge("warn", "?"), "awake, but nvidia-smi gave no data"))
+            continue
+        tg, ug, mu, mt, pw, ps = num(f[0]), num(f[1]), num(f[2]), num(f[3]), num(f[4]), f[5]
+        ug = ug or 0
+        c = C_DGPU
+        det = f"{ps}" + (f" · {pw:.1f} W" if pw is not None else "") + (f" · VRAM {mu:.0f}/{mt:.0f} MiB" if mu is not None and mt else "")
+        if ctl == "on": det += " · never sleeps (runtime PM off)"; alerts.append("NVIDIA never sleeps")
+        out.append((label, bar(ug / 100, c), f"{ug:.0f}%", badge("ok", "AWAKE"), det))
+        S.update(nv_awake=True, nv_util=ug, nv_w=pw, nv_pm_off=(ctl == "on"))
+        if tg is not None:
+            c, lvl, txt = ((OKC, "ok", "OK") if tg < 75 else (WARNC, "warn", "WARM") if tg < 87 else (BADC, "bad", "HOT"))
+            c = C_DGPUT
+            if lvl != "ok": alerts.append(f"GPU {tg:.0f}°C")
+            out.append(("dGPU temp", bar(tg / 100, c), f"{tg:.0f}°C", badge(lvl, txt), "throttle limit ~87°C"))
+            S["nv_t"] = tg
+    else:                                                         # Intel / AMD (integrated or discrete)
+        card = next((d for d in glob.glob(dev + "/drm/card*")), None)
+        vram, vused = num(rd(dev + "/mem_info_vram_total")) or 0, num(rd(dev + "/mem_info_vram_used"))
+        discrete = vendor == "0x1002" and vram >= 1024**3
+        short = re.sub(r"Advanced Micro Devices, Inc\.|\[AMD/ATI\]|AMD|Intel", "", name).strip()
+        label = ("dGPU " if discrete else "iGPU ") + short
+        busy = num(rd(dev + "/gpu_busy_percent"))
+        cur = num(rd(card + "/gt_act_freq_mhz") or rd(card + "/gt_cur_freq_mhz")) if card else None
+        mx = num(rd(card + "/gt_RP0_freq_mhz") or rd(card + "/gt_max_freq_mhz")) if card else None
+        c = C_DGPU if discrete else C_IGPU
+        if busy is not None:
+            det = f"{drv or '?'}" + (f" · VRAM {vused / 1024**2:.0f}/{vram / 1024**2:.0f} MiB" if vused is not None and vram else "")
+            out.append((label, bar(busy / 100, c), f"{busy:.0f}%", badge("ok", "OK"), det))
+        elif cur is not None and mx:
+            out.append((label, bar(cur / mx, c), f"{cur:.0f}M", badge("ok", "OK"), f"{drv or '?'} · clock {cur:.0f}/{mx:.0f} MHz"))
+        else:
+            out.append((label, bar(0, DIM), "—", badge("ok" if drv else "warn", "OK" if drv else "NO DRV"), f"driver: {drv or 'none'}"))
+        if discrete:
+            tp = next(iter(sorted(glob.glob(dev + "/hwmon/hwmon*/temp1_input"))), None)
+            tg = (num(rd(tp)) or 0) / 1000 if tp else None
+            if tg:
+                c2, lvl, txt = ((OKC, "ok", "OK") if tg < 75 else (WARNC, "warn", "WARM") if tg < 90 else (BADC, "bad", "HOT"))
+                if lvl != "ok": alerts.append(f"GPU {tg:.0f}°C")
+                out.append(("dGPU temp", bar(tg / 100, C_DGPUT), f"{tg:.0f}°C", badge(lvl, txt), "edge temperature"))
+                S["nv_t"] = tg
+
+if alerts: print(f"   {fg(WARNC)}⚠ needs attention: {', '.join(alerts)}{RST}")
+else: print(f"   {fg(OKC)}✔ all good{RST}")
+for r in out: row(*r)
+# ---------------- suggestions / predictive maintenance ----------------
+import textwrap
+tips = []                                        # (level, text); only things the readings support
+def add(level, text): tips.append((level, text))
+h_, st_, p_, rate_ = S.get("health"), S.get("state", ""), S.get("pct"), S.get("rate", 0)
+dis = st_ == "discharging"
+if h_ is not None and h_ < 60: add("bad", f"Battery health {h_:.0f}% — plan a battery replacement soon; runtime will keep shrinking.")
+elif h_ is not None and h_ < 80: add("warn", f"Battery worn ({h_:.0f}%) — plan a replacement and avoid draining below ~20%.")
+if dis and p_ is not None and p_ <= 25: add("warn", f"Battery at {p_:.0f}% — plug in soon; deep discharges wear the cells faster.")
+if dis and rate_ > 25: add("warn", f"Drawing {rate_:.0f} W on battery — check what keeps the CPU/dGPU busy (top, nvidia-smi); it cuts runtime sharply.")
+ct, thr_n, tjx = S.get("cpu_t"), S.get("throttle", 0), S.get("tj", 100)
+if ct is not None and ct >= tjx - 15: add("bad", f"CPU at {ct:.0f}°C — close heavy background apps, clear the vents, use a cooling pad.")
+elif ct is not None and ct >= tjx - 25: add("warn", f"CPU warm ({ct:.0f}°C) — check heavy background processes and airflow under the laptop.")
+if S.get("throttle_bad"):
+    add("warn", f"CPU throttled {thr_n:.0f}× for {S.get('throttle_s', 0):.0f}s this boot — clean vents/fan or check the fan curve; consider fresh thermal paste if temps spike under load.")
+if S.get("nv_nodrv"): add("warn", "NVIDIA driver installed but not loaded — run nvidia-smi or reboot (check DKMS) so the card can power down.")
+if S.get("nv_pm_off"): add("warn", "NVIDIA runtime power management is off (power/control=on) — the dGPU can never sleep; set it to auto.")
+elif S.get("nv_awake") and dis and (S.get("nv_util") or 0) < 5:
+    w = S.get("nv_w"); add("warn", "dGPU awake but idle" + (f" ({w:.0f} W)" if w else "") + " on battery — an app is holding it; check nvidia-smi or use hybrid/iGPU mode.")
+gt = S.get("nv_t")
+if gt is not None and gt >= 80: add("bad" if gt >= 87 else "warn", f"GPU at {gt:.0f}°C — check GPU cooling/airflow; lower game/render settings.")
+rp_, rc_, sp_ = S.get("ram_p"), S.get("recl", 0), S.get("swap_p", 0)
+def top_procs(n):
+    agg = {}
+    for st in glob.glob("/proc/[0-9]*/status"):
+        try:
+            nm = rss = None
+            for l in open(st):
+                if l.startswith("Name:"): nm = l.split()[1]
+                elif l.startswith("VmRSS:"): rss = int(l.split()[1]) * 1024; break
+            if nm and rss: agg[nm] = agg.get(nm, 0) + rss
+        except OSError: pass
+    return sorted(agg.items(), key=lambda x: -x[1])[:n]
+if rp_ is not None and (rp_ >= 85 or sp_ >= 50):
+    tp = ", ".join(f"{n} {b / 1024**3:.1f}G" for n, b in top_procs(3))
+    add("bad" if rp_ >= 90 else "warn", f"RAM {rp_:.0f}% used" + (f", swap {sp_:.0f}%" if sp_ >= 50 else "") + f" — biggest: {tp}. Close what you don't need, or run 'cleanup --mem'.")
+elif rp_ is not None and rp_ >= 70 and rc_ >= 1.5 * 1024**3:
+    add("tip", f"RAM {rp_:.0f}% used with {rc_ / 1024**3:.1f} GB reclaimable cache — 'cleanup --mem' can drop it without closing apps.")
+try:
+    v = os.statvfs("/"); fr_, tot_ = v.f_bavail * v.f_frsize, v.f_blocks * v.f_frsize
+    if fr_ < 10 * 1024**3 or fr_ < 0.15 * tot_:
+        add("warn", f"Only {fr_ / 1024**3:.1f}G free on / ({100 * fr_ / tot_:.0f}%) — run 'cleanup --user' and clear large caches.")
+except OSError: pass
+print("\n  Suggestions:")
+if not tips:
+    if st_ in ("fully-charged", "charging") and (p_ or 0) >= 95:
+        add("tip", "Mostly plugged in? Cap charging at ~80% (your vendor's battery-care / charge-limit setting) to extend cell life.")
+    else:
+        print(f"   {fg(OKC)}✔ No maintenance needed right now.{RST}")
+COLC = {"bad": BADC, "warn": WARNC, "tip": 39}
+order = {"bad": 0, "warn": 1, "tip": 2}
+for lv, t in sorted(tips, key=lambda x: order[x[0]]):
+    sym = "→" if lv == "tip" else "•"
+    lines = textwrap.wrap(t, max(20, cols - 8))
+    print(f"   {fg(COLC[lv])}{sym}{RST} " + lines[0])
+    for l in lines[1:]: print("     " + l)
+PY
+}
+
+# =============================================================================
+#  RAM / KERNEL CACHE CLEANUP (--mem). Never kills processes, never touches
+#  browser sessions, passwords or apps; only drops the kernel's reclaimable cache.
+# =============================================================================
+mem_kb() { awk -v k="$1" '$1==k":"{print $2; exit}' /proc/meminfo; }
+mem_reclaim_kb() { local r; r=$(( $(mem_kb Cached) + $(mem_kb Buffers) + $(mem_kb SReclaimable) - $(mem_kb Shmem) )); [ "$r" -lt 0 ] && r=0; echo "$r"; }
+kb_h() { human $(( ${1:-0} * 1024 )); }
+mem_info() {   # RAM breakdown bars + top 5 memory users (read-only)
+  need_py || return 0
+  local color=1; { [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; } || color=0
+  python3 - "$color" <<'PY'
+import sys, glob
+color = sys.argv[1] == "1"
+def fg(c): return f"\033[38;5;{c}m" if color else ""
+RST = "\033[0m" if color else ""
+mi = {}
+for l in open("/proc/meminfo"):
+    k, v = l.split(":", 1); mi[k] = int(v.split()[0]) * 1024
+G = lambda b: f"{b / 1024**3:.1f}G"
+t, a = mi["MemTotal"], mi["MemAvailable"]; used = t - a
+recl = max(0, mi.get("Cached", 0) + mi.get("Buffers", 0) + mi.get("SReclaimable", 0) - mi.get("Shmem", 0))
+st, sf = mi.get("SwapTotal", 0), mi.get("SwapFree", 0)
+W = 24
+def bar(fr, c):
+    n = round(W * max(0, min(1, fr)))
+    return (fg(c) + "█" * n + RST + fg(238) + "░" * (W - n) + RST) if color else "#" * n + "-" * (W - n)
+print(f"  RAM: {G(t)} total")
+print(f"   {'Used by apps':<20} {bar(used / t, 178 if used / t >= 0.75 else 76)} {G(used):>6} {100 * used / t:4.0f}%")
+print(f"   {'Reclaimable cache':<20} {bar(recl / t, 39)} {G(recl):>6} {100 * recl / t:4.0f}%  (can be dropped)")
+print(f"   {'Available':<20} {bar(a / t, 245)} {G(a):>6} {100 * a / t:4.0f}%")
+if st: print(f"   {'Swap used':<20} {bar((st - sf) / st, 208)} {G(st - sf):>6} of {G(st)}")
+agg = {}
+for f in glob.glob("/proc/[0-9]*/status"):
+    try:
+        nm = rss = None
+        for l in open(f):
+            if l.startswith("Name:"): nm = l.split()[1]
+            elif l.startswith("VmRSS:"): rss = int(l.split()[1]) * 1024; break
+        if nm and rss:
+            s = agg.setdefault(nm, [0, 0]); s[0] += rss; s[1] += 1
+    except OSError: pass
+print("  Top memory users (RSS, all processes of each app; info only, nothing is closed):")
+for nm, (rss, n) in sorted(agg.items(), key=lambda x: -x[1][0])[:5]:
+    print(f"   {nm[:20]:<20} {G(rss):>6}  ({n} proc{'s' if n > 1 else ''})")
+PY
+}
+mem_clean() {   # mem_clean [dry]
+  section "RAM / kernel caches (garbage memory)"
+  mem_info
+  info "Dropping kernel caches frees the reclaimable page / dentry / inode cache."
+  info "No app is closed; open work, logins and browser sessions stay. Files re-cache on next use."
+  local rc av_b av_a swu
+  rc=$(mem_reclaim_kb); av_b=$(mem_kb MemAvailable)
+  swu=$(( $(mem_kb SwapTotal) - $(mem_kb SwapFree) ))
+  if [ "${1:-}" = dry ]; then
+    warn "DRY RUN — would drop about $(kb_h "$rc") of reclaimable cache (needs sudo). Nothing changed."
+    if [ "$swu" -gt 102400 ]; then
+      if [ "$av_b" -gt $(( swu * 3 / 2 )) ]; then info "would also offer a swap refresh ($(kb_h "$swu") in swap, enough free RAM)"
+      else info "swap refresh would be skipped: not enough free RAM for $(kb_h "$swu") of swap"; fi
+    fi
+    return 0
+  fi
+  local a; read -r -p "  → drop kernel caches now? needs sudo [y/N] " a
+  if [[ "${a,,}" != y && "${a,,}" != yes ]]; then info "skipped — nothing changed"; return 0; fi
+  if ! as_root sh -c 'sync && echo 3 > /proc/sys/vm/drop_caches'; then warn "sudo failed or cancelled — nothing changed"; return 0; fi
+  av_a=$(mem_kb MemAvailable)
+  printf "  Available RAM: %s → %s   cache now: %s (was %s)\n" "$(kb_h "$av_b")" "$(kb_h "$av_a")" "$(kb_h "$(mem_reclaim_kb)")" "$(kb_h "$rc")"
+  # optional swap refresh, only when RAM can safely take everything that is in swap
+  swu=$(( $(mem_kb SwapTotal) - $(mem_kb SwapFree) ))
+  if [ "$swu" -gt 102400 ] && [ "$av_a" -gt $(( swu * 3 / 2 )) ]; then
+    read -r -p "  → $(kb_h "$swu") is in swap; move it back to RAM (swapoff/swapon, may take a minute)? [y/N] " a
+    if [[ "${a,,}" == y || "${a,,}" == yes ]]; then
+      as_root sh -c 'swapoff -a && swapon -a' && info "swap refreshed" || warn "swap refresh failed — swap left as it was"
+    else info "swap left as it is"; fi
+  fi
+}
+
+# =============================================================================
+#  MAIN
+# =============================================================================
+if [ $SYS_ONLY -eq 1 ]; then          # root half of --all
+  [ "$(id -u)" -ne 0 ] && { echo "--system-only must run as root"; exit 1; }
+  sys_part; echo "$TOTAL" > "${CLEANUP_TOTAL_FILE:-/dev/null}" 2>/dev/null; exit 0
+fi
+
+# ---- --protected: the ONLY path that may remove things in ~/.protected (only if that folder exists) ----------
+if [ "$MODE" = protected ]; then
+  section "Protected items in $PROTECTED_DIR (nothing is deleted unless you type y)"
+  [ -d "$PROTECTED_DIR" ] || { info "nothing there"; exit 0; }
+  [ -f "$PROTECTED_DIR/README.txt" ] && sed 's/^/    /' "$PROTECTED_DIR/README.txt"
+  for d in "$PROTECTED_DIR"/*/; do
+    d=${d%/}; printf "  %-46s %8s\n" "${d/#$H/\~}" "$(human "$(du -sb -- "$d" | cut -f1)")"
+    read -r -p "  → delete ${d##*/}? [y/N] " a
+    if [[ "${a,,}" == y || "${a,,}" == yes ]]; then
+      rm -rf -- "$d"
+      info "deleted"
+    else info "kept"; fi
+  done
+  exit 0
+fi
+
+if [ "$MODE" = status ]; then health_report; exit 0; fi
+if [ "$MODE" = mem ]; then mem_clean "$MEM_DRY"; exit 0; fi
+
+START_FREE=$(free_b)
+SNAP_B=$(mktemp); printf "  measuring disk usage for the chart…\r"; snapshot "$SNAP_B"
+section "Free space on / before: $(human "$START_FREE")"
+[ "$MODE" = dry ] && warn "DRY RUN — nothing will be deleted."
+
+[ $DO_USER -eq 1 ] && user_part
+if [ $DO_SYS -eq 1 ]; then
+  if [ "$MODE" = dry ]; then
+    sys_part 2>/dev/null            # read-only estimate, no sudo needed
+  else
+    section "System part — sudo password needed"
+    tf=$(mktemp); chmod 666 "$tf" "$FREED_FILE"
+    as_root env CLEANUP_TOTAL_FILE="$tf" CLEANUP_FREED_FILE="$FREED_FILE" bash "$SELF" --system-only \
+      && TOTAL=$((TOTAL + $(cat "$tf" 2>/dev/null || echo 0)))
+    rm -f "$tf"
+  fi
+fi
+
+END_FREE=$(free_b)
+section "Result"
+if [ "$MODE" = dry ]; then
+  printf "  ${B}Would free about %s${X}  (free now: %s)\n" "$(human "$TOTAL")" "$(human "$END_FREE")"
+  [ $NO_REPORT -eq 0 ] && make_report "$SNAP_B" "" dry
+else
+  printf "  Free before: %s   after: %s   ${G}${B}freed: %s${X}\n" "$(human "$START_FREE")" "$(human "$END_FREE")" "$(human $((END_FREE - START_FREE)))"
+  SNAP_A=$(mktemp); snapshot "$SNAP_A"
+  [ $NO_REPORT -eq 0 ] && make_report "$SNAP_B" "$SNAP_A" real
+  rm -f "$SNAP_A"
+fi
+rm -f "$SNAP_B"; [ -z "${CLEANUP_FREED_FILE:-}" ] && rm -f "$FREED_FILE"
+if [ "$MODE" = real ] && [ $DO_SYS -eq 1 ] && [ -t 0 ]; then mem_clean; fi   # --all: optional RAM step (asks y/N)
+[ $NO_REPORT -eq 0 ] && health_report          # battery / CPU / RAM / GPU panel (read-only)
+
+# ---- step-by-step menu (plain `cleanup`) -------------------------------------
+if [ $INTERACTIVE -eq 1 ]; then
+  echo
+  echo -e "  ${B}What next?${X}"
+  echo "   1) --user : clean only YOUR caches, junk and trash (no password)"
+  echo "   2) --all  : same as 1 + system leftovers via sudo (apt cache, old logs, old snaps,"
+  echo "               unused kernels — keeps running + one). No personal or core system files."
+  echo "   3) --mem  : free garbage RAM — drop kernel caches (sudo, asks first; no apps closed)"
+  echo "   q) quit   : change nothing"
+  while true; do
+    read -r -p "  → type 1 / one, 2 / two, 3 / three, or q: " ans
+    case "${ans,,}" in
+      1|one) exec bash "$SELF" --user ;;
+      2|two) exec bash "$SELF" --all ;;
+      3|three) exec bash "$SELF" --mem ;;
+      q|quit|"") exit 0 ;;
+      *) echo "    please type 1, one, 2, two, 3, three or q" ;;
+    esac
+  done
+fi

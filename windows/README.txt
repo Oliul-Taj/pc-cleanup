@@ -1,0 +1,50 @@
+CLEANUP FOR WINDOWS  -  free, open-source, no-bloat cleaner (Windows 10 / 11)
+=============================================================================
+Three ways to use it - pick one:
+
+ A) cleanup.exe  (single file, nothing to install)
+      Download cleanup.exe from the GitHub "Releases" page, or build it yourself:
+        powershell -ExecutionPolicy Bypass -File build-exe.ps1
+      The exe lands in .\dist\cleanup.exe. Double-click it, or run it from a terminal.
+      It takes exactly the same switches as the script (see below).
+
+ B) Run the script directly - double-click cleanup.bat
+      (no install, no admin; -All asks for admin by itself)
+
+ C) Make "cleanup" work from any terminal (like "tree"):
+      Right-click install.bat > Run as administrator.
+      It copies the tool to C:\Tools\cleanup and adds that folder to the system PATH.
+      Open a NEW cmd or PowerShell window and type:   cleanup
+      Remove it again with:   install.bat /uninstall
+
+Step by step (plain "cleanup"):
+   1. A DRY RUN runs first: it lists what can be freed and draws a before/after ring
+      chart of C: plus the biggest folders, right in the console. Nothing is deleted.
+   2. Then you type:
+      1 / one = -User : only YOUR caches, temp, junk and Recycle Bin (no admin needed)
+      2 / two = -All  : same + system leftovers as admin (Windows Update cache, DISM,
+                        Delivery Optimization, error reports, installer caches).
+                        Asks Y/N before every big or optional item.
+      q        = quit, change nothing
+   Neither option deletes personal files or core Windows files.
+
+Direct switches:
+   cleanup -DryRun | -User | -All     (+ -NoPrompt, -RebuildSearchIndex, -NoChart)
+   cleanup.exe --version              (exe only: prints the version)
+
+What it cleans:
+   - browser CACHE only, for every profile: Chrome, Edge, Brave, Vivaldi, Opera, Firefox
+   - Teams (classic + new), Discord, Slack, Zoom caches/logs; Microsoft Store app caches
+   - temp folders, SquirrelTemp, thumbnails/icon cache, crash dumps, error reports (WER)
+   - Windows Update downloads, Delivery Optimization, cleanmgr safe preset, DISM component store
+   - asks first: developer caches (pip, npm, yarn, NuGet, Gradle, Cargo), jump lists,
+     Windows.old / $WINDOWS.~BT / $Windows.~WS, NVIDIA/AMD installer caches, search index,
+     big items (Arduino15 staging, MSOCache, old VS Code extension versions), hibernation file
+   - reports duplicate big files (50 MB+) in Downloads/Desktop/Documents/Videos/Pictures/Music
+     (report only - nothing is deleted)
+   Deliberately NOT touched: saved passwords, cookies, logins, history, extensions,
+   bank/finance apps, Prefetch (slows Windows) and the font cache, registry.
+   Close browsers/apps first, or their caches are skipped. DISM can take 5-15 min once.
+
+Tip: if Windows SmartScreen warns about a downloaded cleanup.exe (it is unsigned), choose
+"More info > Run anyway", or build the exe yourself from the readable source (option A).

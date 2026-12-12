@@ -1,0 +1,22 @@
+# Changelog
+
+All notable changes to this project are documented here. Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [2.0.0] - 2026-12-12
+Portable Linux + Windows release.
+
+### Added
+- **Linux:** stacked Before/After disk bars with a single legend row between them, biggest-folders chart, and a **System health panel** (battery, battery health, CPU load/temp with throttle time, RAM, swap, iGPU, dGPU, dGPU temp) with colors, icons and OK/WARM/HOT badges.
+- **Linux:** predictive-maintenance **suggestions** (battery wear, drain, CPU/GPU heat, throttling, RAM/swap pressure, low disk space).
+- **Linux:** `--status` (health panel only) and `--mem` (garbage-memory / kernel-cache cleanup with y/N and `--dry-run`).
+- **Linux:** `linux/install.sh` with `--uninstall`; configurable protected paths (`CLEANUP_PROTECT`, `protect.list`).
+- **Linux:** package-cache support for dnf, pacman (`paccache`) and zypper besides apt; snap/journal steps only when available; works as root and on desktops without a battery; AMD GPU support.
+- **Windows:** the cleanup tool (dry run, ring chart, `-User`, `-All`, duplicate report) with `cleanup.bat`, `cleanup.cmd`, `install.bat` (+ `/uninstall`).
+- **Windows:** `build-exe.ps1` to compile a single dependency-free `cleanup.exe`, and a GitHub Actions workflow that builds it and attaches it to releases.
+- README, MIT license, contributing guide.
+
+### Changed
+- Removed machine-specific paths, names and one-off cleanup targets so the tools work on any PC.
+
+## [1.0.0] - 2026-03-29
+Initial original cleanup script (`legacy/cleanup_v1.sh`): a simple Linux bash script that cleared apt cache, logs, caches, trash, temp files and old snaps and dropped kernel caches. No dry run, no prompts. Kept for history only.
