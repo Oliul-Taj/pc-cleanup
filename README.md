@@ -1,5 +1,8 @@
 # cleanup — a free, open-source, no-bloat PC cleaner for Linux and Windows
 
+I wrote this cleaner in December 2026 because most "PC cleaner" tools are either bloated or too aggressive. It clears caches, temp files and update leftovers on Linux (bash) and Windows 10/11 (PowerShell), shows what you got back, and does a dry run before it deletes anything. It does not touch passwords, cookies, browser history or personal files.
+
+
 > A small, readable alternative to CCleaner-style cleaners for the job most people actually need: **safely clearing caches, temp files and leftovers, and seeing what you got back** — with no installer, no ads, no telemetry and no registry "optimizers".
 
 > **[New to this? Plain-English Guide & Comparison vs CCleaner](docs/WHY_PC_CLEANUP.md)**: what it does in everyday words, and how it compares to CCleaner, BleachBit and Storage Sense.
