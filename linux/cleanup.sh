@@ -431,11 +431,32 @@ if devs:
 else:                                            # no upower: fall back to sysfs
     for p in sorted(glob.glob("/sys/class/power_supply/BAT*")):
         cf, cfd = num(rd(p + "/charge_full") or rd(p + "/energy_full")), num(rd(p + "/charge_full_design") or rd(p + "/energy_full_design"))
+        ef_, efd_ = num(rd(p + "/energy_full")), num(rd(p + "/energy_full_design"))
+        if ef_ and efd_:                                   # energy_* is in µWh
+            ef_, efd_ = ef_ / 1e6, efd_ / 1e6
+        else:                                              # charge_* is in µAh: Wh = Ah × design voltage
+            v_ = (num(rd(p + "/voltage_min_design")) or num(rd(p + "/voltage_now")) or 0) / 1e6
+            ef_ = cf * v_ / 1e6 if cf and v_ else None
+            efd_ = cfd * v_ / 1e6 if cfd and v_ else None
+        pw_ = num(rd(p + "/power_now"))
+        if pw_ is None:
+            cur_, vn_ = num(rd(p + "/current_now")), num(rd(p + "/voltage_now"))
+            pw_ = cur_ * vn_ / 1e12 if cur_ is not None and vn_ else None   # µA × µV → W
         bat = dict(name=os.path.basename(p), pct=num(rd(p + "/capacity")), state=(rd(p + "/status") or "?").lower(),
-                   cap=(100 * cf / cfd if cf and cfd else None), ef=None, efd=None, rate=None, tte=None, ttf=None)
+                   cap=(100 * cf / cfd if cf and cfd else None), ef=ef_, efd=efd_,
+                   rate=(abs(pw_) if pw_ else None), tte=None, ttf=None)
         break
 if bat and bat["pct"] is not None:
-    cyc = num(rd(f"/sys/class/power_supply/{bat['name']}/cycle_count"))
+    sysd = f"/sys/class/power_supply/{bat['name']}"
+    if not (bat["ef"] and bat["efd"]):                      # upower gave no Wh: read them from sysfs
+        ef_, efd_ = num(rd(sysd + "/energy_full")), num(rd(sysd + "/energy_full_design"))
+        if ef_ and efd_:
+            bat["ef"], bat["efd"] = ef_ / 1e6, efd_ / 1e6
+        else:
+            cf_, cfd_ = num(rd(sysd + "/charge_full")), num(rd(sysd + "/charge_full_design"))
+            v_ = (num(rd(sysd + "/voltage_min_design")) or num(rd(sysd + "/voltage_now")) or 0) / 1e6
+            if cf_ and cfd_ and v_: bat["ef"], bat["efd"] = cf_ * v_ / 1e6, cfd_ * v_ / 1e6
+    cyc = num(rd(sysd + "/cycle_count"))
     p, st = bat["pct"], bat["state"]
     c = C_BAT if p >= 20 else BADC
     lvl, txt = ("ok", "OK") if p >= 40 else ("warn", "LOW") if p >= 20 else ("bad", "VERY LOW")
@@ -458,10 +479,12 @@ if bat and bat["pct"] is not None:
         h = min(h, 100.0)
         lvl, txt, c = (("ok", "GOOD", OKC) if h >= 80 else ("warn", "WORN", WARNC) if h >= 60 else ("bad", "REPLACE", BADC))
         c = C_BATH if h >= 60 else BADC
-        det = ""
-        if bat["ef"] and bat["efd"]: det = f"{bat['ef']:.1f}/{bat['efd']:.1f} Wh · "
-        det += f"wear {100 - h:.1f}%"
-        if cyc is not None: det += f" · cycles {cyc:.0f}"
+        parts = []
+        if bat["ef"] and bat["efd"]:
+            parts += [f"full {bat['ef']:.1f} Wh", f"design {bat['efd']:.1f} Wh"]
+        parts.append(f"wear {100 - h:.1f}%")
+        if cyc: parts.append(f"cycles {cyc:.0f}")           # 0 = not reported by this battery
+        det = " · ".join(parts)
         if lvl != "ok": alerts.append(f"battery health {h:.0f}%")
         out.append(("Battery health", bar(h / 100, c), f"{h:.1f}%", badge(lvl, txt), det))
         S["health"] = h
