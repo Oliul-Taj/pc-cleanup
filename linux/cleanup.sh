@@ -319,27 +319,41 @@ def seg_line(sw, pal, vals=None):
     return " ".join(parts)
 sb, ub, ab = B["disk"]; sa, ua, aa = A["disk"]
 est = "" if after_f else " (estimate)"
-title = f"Disk /  before → after{est}"
-print(f"\n  {title}")
-W = max(30, min(50, cols - 58)); side = cols - 58 >= 30
-if not side: W = max(30, min(50, cols - 24))
-sw = seg_widths(B, W - (len(segs(B)[0]) - 1))
-legs, leg, ln = [], "   ", 3                     # one legend line (sizes) between Before and After
+after_lab = "After" if after_f else "After (est.)"
+print(f"\n  Disk / (root) — before vs after cleanup{est}")
+LW = 12                                                   # width of the row labels
+summ_b = f"{fmt(ub)} used · {fmt(ab)} free"
+summ_a = f"{fmt(ua)} used · {fmt(aa)} free"
+ngaps = len(segs(B)[0]) - 1
+# figures stay beside each bar whenever the bar can keep at least 24 cells
+W = cols - (3 + LW + 1 + 2 + max(len(summ_b), len(summ_a)))
+side = W >= 24 + ngaps
+if not side: W = cols - (3 + LW + 1)
+W = max(16 + ngaps, min(50, W))
+sw = seg_widths(B, W - ngaps)
+for lab_, vals, summ in (("Before", None, summ_b), (after_lab, dict(segs(A)[0]), summ_a)):
+    bar_ = seg_line(sw, PAL_A, vals)                      # same colours as the legend on both rows
+    if side:
+        print(f"   {lab_:<{LW}} {bar_}  {summ}")
+    else:                                                 # very narrow: figures on the next line, under the bar
+        print(f"   {lab_:<{LW}} {bar_}")
+        print(f"   {'':<{LW}} {summ}")
+legs, leg, ln = [], "   ", 3                               # legend (Before sizes) under both bars
 for k, v in segs(B)[0]:
     item = f"{'/' + k if not k.startswith('/') else k} {fmt(v)}"
-    if ln + len(item) + 4 > cols: legs.append(leg); leg, ln = "   ", 3
+    if ln + len(item) + 4 > cols and leg.strip(): legs.append(leg); leg, ln = "   ", 3
     leg += f"{fg(PAL_A[k])}■{RST} {item}   "; ln += len(item) + 5
 legs.append(leg)
-for i, (lab_, D, pal) in enumerate((("Before", B, PAL_B), ("After" + est, A, PAL_A))):
-    s_, u_, a_ = D["disk"]
-    if i:
-        for l_ in legs: print(l_.rstrip())
-    bar_ = seg_line(sw, pal, dict(segs(A)[0]) if i else None)
-    summ = f"{fmt(u_)} used ({100 * u_ / s_:.0f}%) · {fmt(a_)} free"
-    if side: print(f"   {lab_:<17} {bar_}  {summ}")
-    else:                                          # narrow: bars + labels stay together, numbers after
-        print(f"   {lab_:<17} {bar_}")
-        if i: print(f"   {'':<17} before {fmt(B['disk'][1])} used · {fmt(B['disk'][2])} free → after {fmt(u_)} used · {fmt(a_)} free")
+for l_ in legs: print(l_.rstrip())
+d_used = ub - ua
+if abs(d_used) < 1024**2 // 2 and abs(aa - ab) < 1024**2 // 2:
+    print("   Change: none (disk usage stays the same)")
+else:
+    sign = "-" if d_used >= 0 else "+"
+    word = "freed" if after_f else "would be freed"
+    du = abs(d_used)
+    dus = f"{du / 1024**2:.0f}MB" if du < GB else fmt(du)
+    print(f"   Change: {sign}{dus} used ({word}; free space {fmt(ab)} → {fmt(aa)})")
 # ---- top folders: horizontal bars, before vs after -------------------------
 BW = max(10, min(30, cols - 46))
 items = [(k, v) for k, v in B["root"].items() if k != "/home"] + list(B["home"].items())
@@ -483,7 +497,7 @@ if bat and bat["pct"] is not None:
         if bat["ef"] and bat["efd"]:
             parts += [f"full {bat['ef']:.1f} Wh", f"design {bat['efd']:.1f} Wh"]
         parts.append(f"wear {100 - h:.1f}%")
-        if cyc: parts.append(f"cycles {cyc:.0f}")           # 0 = not reported by this battery
+        parts.append(f"cycles {cyc:.0f}" if cyc else "cycles N/A")   # 0 / missing = not tracked by this battery
         det = " · ".join(parts)
         if lvl != "ok": alerts.append(f"battery health {h:.0f}%")
         out.append(("Battery health", bar(h / 100, c), f"{h:.1f}%", badge(lvl, txt), det))

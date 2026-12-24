@@ -5,6 +5,8 @@ All notable changes to this project are documented here. Format based on [Keep a
 ## [Unreleased]
 ### Changed
 - **Linux:** the Battery health row now spells out the capacities, e.g. full 47.9 Wh, design 51.3 Wh, wear 6.6%. Without upower, the Wh values and power draw are now read from sysfs too. A cycle count of 0 (not reported by the battery) is no longer shown as "cycles 0".
+- **Linux:** the Battery health row always ends with the cycle count, shown as cycles N/A when the battery does not track cycles.
+- **Linux:** the disk chart is easier to read. The title is now "Disk / (root) - before vs after cleanup". The Before and After bars sit directly under each other in the same colours as the legend, each with its own used / free figures beside it. The legend moved below both bars, and a "Change:" line says how much disk space would be freed (or was freed).
 
 ## [2.0.0] - 2026-12-12
 Portable Linux + Windows release.
