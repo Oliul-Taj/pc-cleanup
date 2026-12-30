@@ -1,0 +1,67 @@
+name: Test macOS script
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show macOS and bash versions
+        run: |
+          sw_vers
+          bash --version | head -n 1
+          python3 --version
+
+      - name: Syntax check
+        run: bash -n macos/cleanup.sh
+
+      - name: Help
+        run: |
+          bash macos/cleanup.sh --help | tee help.txt
+          grep -q 'macOS disk, tracking' help.txt
+
+      - name: Dry run (must delete nothing)
+        run: |
+          mkdir -p "$HOME/Library/Logs/cleanup-ci" "$HOME/Library/Caches/cleanup-ci"
+          echo log > "$HOME/Library/Logs/cleanup-ci/a.log"
+          echo cache > "$HOME/Library/Caches/cleanup-ci/b.bin"
+          bash macos/cleanup.sh --dry-run | tee dry.txt
+          bash macos/cleanup.sh | tee dry2.txt
+          test -f "$HOME/Library/Logs/cleanup-ci/a.log"
+          test -f "$HOME/Library/Caches/cleanup-ci/b.bin"
+          grep -q 'DRY RUN' dry.txt
+
+      - name: Tracking dry run
+        run: |
+          mkdir -p "$HOME/Library/Application Support/Google/Chrome"
+          echo m > "$HOME/Library/Application Support/Google/Chrome/BrowserMetrics"
+          bash macos/cleanup.sh --tracking | tee tracking.txt
+          test -f "$HOME/Library/Application Support/Google/Chrome/BrowserMetrics"
+          grep -q 'DRY RUN' tracking.txt
+
+      - name: Protect dry run (no domain blocked ahead of time)
+        run: |
+          cp /etc/hosts hosts.before
+          bash macos/cleanup.sh --protect </dev/null | tee protect.txt
+          cmp /etc/hosts hosts.before
+          if grep -q 'Bad Domain Blocklist' protect.txt; then echo 'protect proposed a domain block without a finding'; exit 1; fi
+          grep -q 'Summary' protect.txt
+
+      - name: Unblock lists only, changes nothing without confirmation
+        run: |
+          cp /etc/hosts hosts.before
+          bash macos/cleanup.sh --unblock </dev/null | tee unblock.txt
+          cmp /etc/hosts hosts.before
+
+      - name: Unknown option fails
+        run: |
+          if bash macos/cleanup.sh --no-such-option; then echo 'unknown option should fail'; exit 1; fi

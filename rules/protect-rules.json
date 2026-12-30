@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Shared AI-spyware, browser-stealer, and malware detection rules for pc-cleanup (Windows, Linux) and ShotSort (Android).",
   "bad_domains": [
     {

@@ -4,6 +4,19 @@ All notable changes to this project are documented here. Format based on [Keep a
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-30
+### Added
+- **Windows:** `cleanup -DevMode on|off|status` allows, restores or shows the `ExtensionDeveloperModeSettings` policy for Chrome, Edge and Brave, so unpacked extensions can be loaded while debugging. F12 DevTools is not changed. Menu items 8 (Dev mode) and 9 (Unblock hosts).
+- **Unblock hosts blocks:** `cleanup --unblock` (Linux and macOS) and `cleanup -Unblock` (Windows) remove hosts entries that cleanup added, after a y/N question, and keep a backup of the old hosts file.
+- **macOS CI:** a GitHub Actions job on `macos-latest` runs `macos/cleanup.sh` (help, dry run, `--tracking`, `--protect`, `--unblock`) and fails on errors.
+- **Windows CI:** a job on `windows-latest` parses the scripts, builds `cleanup.exe`, checks `-DevMode`, `-Unblock` and the Start Menu entry, and runs the CCleaner comparison.
+- **`benchmarks/compare_ccleaner_windows.ps1`:** seeds the same junk and keep files, then runs pc-cleanup and CCleaner portable `/AUTO`.
+
+### Changed
+- **Protect no longer blocks domains ahead of time.** A known bad domain is proposed for the hosts file only when another finding on the PC refers to it. A block that is already in place is kept and reported. This applies to Linux, Windows and macOS.
+- **Windows `malware-fix.ps1`** reports the hosts entries and no longer adds them back, so a block removed with `-Unblock` stays removed.
+- **Windows `install.bat`** also copies `cleanup.bat` and adds a Cleanup entry to the Start Menu. It does not create a Desktop shortcut.
+
 ## [2.2.0] - 2026-12-30
 ### Added
 - **AI-spyware & malware protection** for Windows (`-Protect`, `-Protect -Apply`, `-Protect -UndoProtect`) and Linux (`--protect`, `--protect --apply`, `--protect --undo`):

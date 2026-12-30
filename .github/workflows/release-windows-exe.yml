@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version number to stamp on the exe (e.g. 2.2.0)'
+        description: 'Version number to stamp on the exe (e.g. 2.3.0)'
         required: false
-        default: '2.2.0'
+        default: '2.3.0'
 
 permissions:
   contents: write   # needed to attach files to a GitHub Release
@@ -26,7 +26,7 @@ jobs:
         run: |
           if ($env:GITHUB_REF -like 'refs/tags/v*') { $v = $env:GITHUB_REF_NAME.TrimStart('v') }
           elseif ('${{ github.event.inputs.version }}') { $v = '${{ github.event.inputs.version }}' }
-          else { $v = '2.2.0' }
+          else { $v = '2.3.0' }
           "version=$v" >> $env:GITHUB_OUTPUT
           Write-Host "Version: $v"
 

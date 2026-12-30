@@ -31,7 +31,7 @@ I wrote this cleaner in December 2026 because most "PC cleaner" tools are either
 ![Terminal output of the pc-cleanup vs BleachBit comparison](assets/compare-bleachbit-terminal.png)
 
 ## Contents
-- [Quick start](#quick-start) — [Linux](#linux) · [Windows](#windows) · [macOS](#macos-untested-on-real-mac-hardware)
+- [Quick start](#quick-start) — [Linux](#linux) · [Windows](#windows) · [macOS](#macos)
 - [Features](#features)
 - [Command-line options](#command-line-options)
 - [Safety guarantees](#safety-guarantees)
@@ -72,10 +72,10 @@ cleanup.exe -All            :: + system leftovers (asks for admin)
 > The exe is a thin launcher: it embeds `cleanup-core.ps1`, unpacks it to `%LOCALAPPDATA%\cleanup\` and runs it with Windows PowerShell, passing every argument through unchanged. The release exe is **not code-signed**, so Windows SmartScreen may warn — choose *More info → Run anyway*, or build it yourself (option 2) and compare.
 
 
-### macOS (untested on real Mac hardware)
-A bash/zsh script lives in `macos/cleanup.sh`. It covers user caches and logs (`~/Library/Caches`, `~/Library/Logs`, browser caches while closed, `~/.Trash`, optional Homebrew and Xcode DerivedData), `--tracking` for browser/AI-app telemetry, and `--protect` for `LaunchAgents`/`LaunchDaemons`, browser extensions, `/etc/hosts` bad domains, and AI app configs using the shared `rules/protect-rules.json`.
+### macOS
+A bash/zsh script lives in `macos/cleanup.sh`. It covers user caches and logs (`~/Library/Caches`, `~/Library/Logs`, browser caches while closed, `~/.Trash`, optional Homebrew and Xcode DerivedData), `--tracking` for browser/AI-app telemetry, and `--protect` for `LaunchAgents`/`LaunchDaemons`, browser extensions, hosts blocks only for domains tied to a finding on the Mac, and AI app configs using the shared `rules/protect-rules.json`.
 
-> **Note:** `macos/cleanup.sh` has been syntax-checked on Linux but **not yet tested on real Mac hardware**. Always run the default dry run first and inspect the preview.
+> **Note:** `macos/cleanup.sh` is tested on GitHub's macOS runner, which runs real macOS, but not on physical Mac hardware. Always run the default dry run first and inspect the preview.
 
 ```bash
 git clone https://github.com/Oliul-Taj/pc-cleanup.git
@@ -85,6 +85,7 @@ chmod +x cleanup.sh
 ./cleanup.sh --user             # clean user caches, logs, browser caches, Trash
 ./cleanup.sh --tracking         # preview browser / AI-app tracking data
 ./cleanup.sh --protect          # dry run: scan LaunchAgents/Daemons, extensions & AI hooks
+./cleanup.sh --unblock          # remove hosts blocks that cleanup added
 ```
 
 To use it as `cleanup` from any Terminal window:
@@ -130,6 +131,8 @@ ln -sf "$PWD/cleanup.sh" ~/.local/bin/cleanup
 | `--tracking` | Preview browser and AI-app tracking data and telemetry settings (see below) |
 | `--tracking --apply` | Delete that tracking data and turn the telemetry settings off (asks y/N after the preview) |
 | `--tracking --undo` | Restore the settings changed by the last `--tracking --apply` |
+| `--protect` | Dry run: scan for spyware, stealers and malicious persistence. A known bad domain is proposed for `/etc/hosts` only when something found on this PC refers to it |
+| `--unblock` | Remove hosts blocks that cleanup added (asks y/N, keeps a backup, asks for sudo) |
 | `-h`, `--help` | Usage |
 
 Environment: `NO_COLOR=1` turns colors off. `CLEANUP_PROTECT` / `protect.list` add protected paths (see [Configuration](#configuration)).
@@ -148,7 +151,14 @@ Environment: `NO_COLOR=1` turns colors off. `CLEANUP_PROTECT` / `protect.list` a
 | `-Tracking -Apply` | Delete that tracking data and turn the telemetry settings off (asks Y/N after the preview) |
 | `-Tracking -UndoTracking` | Restore the settings changed by the last `-Tracking -Apply` |
 | `-ScanDrive D` | Report only: large folders and a few risk spots on another drive |
+| `-Protect` | Dry run: scan for spyware, stealers and malicious persistence. A known bad domain is proposed for the hosts file only when something found on this PC refers to it |
+| `-Unblock` | Remove hosts blocks that cleanup added (asks Y/N, keeps a backup) |
+| `-DevMode on` | Allow extension developer mode in Chrome, Edge and Brave, so you can load unpacked extensions while debugging |
+| `-DevMode off` | Disallow extension developer mode again |
+| `-DevMode status` | Show the current extension developer mode policy |
 | `--version` | `cleanup.exe` only: print the version |
+
+`-DevMode` changes only `ExtensionDeveloperModeSettings`. The F12 DevTools policy is not changed by `on` or `off`. The menu (plain `cleanup`, or the Start Menu entry) has the same two actions as items 8 and 9. `install.bat` adds a Cleanup entry to the Start Menu and never creates a Desktop shortcut.
 
 ## Tracking cleanup (browser and AI apps)
 

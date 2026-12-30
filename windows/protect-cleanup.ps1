@@ -1,5 +1,5 @@
 # =============================================================================
-#  protect-cleanup.ps1 - AI-spyware, browser-stealer & malware protection (v2.2)
+#  protect-cleanup.ps1 - AI-spyware, browser-stealer & malware protection (v2.3)
 #  Loaded by cleanup-core.ps1. Runs only with -Protect.
 #
 #    cleanup -Protect                 dry run (default): scan and report findings
@@ -45,7 +45,7 @@ function PGetRules {
   $fallback = @'
 {
   "schema_version": 1,
-  "version": "2.2.0",
+  "version": "2.3.0",
   "bad_domains": [
     { "domain": "wln.ink", "reason": "Known browser credential stealer C2 (fake PDF viewer PowerShell stealer)", "category": "browser-stealer", "severity": "CRITICAL" },
     { "domain": "www.wln.ink", "reason": "Known browser credential stealer C2 (fake PDF viewer PowerShell stealer)", "category": "browser-stealer", "severity": "CRITICAL" }
@@ -509,21 +509,123 @@ function PScanRATs([string]$sysRoot, $profiles, $rules) {
   }
 }
 
-# ---- 6. Known bad domains in hosts ----
+# ---- 6. Hosts blocks: only for domains tied to something actually found on this PC ----
+# v2.3: a domain on the known-bad list is NOT blocked ahead of time (pentesting-friendly).
+# It is proposed for blocking only when another finding (a stealer folder, task, Run key,
+# extension, shortcut...) refers to that domain or to the extension linked with it.
+# A block that is already in place is left alone and reported.
+function PDomainInHosts([string]$txt, [string]$dom) {
+  return [bool]($txt -match "(?m)^\s*(0\.0\.0\.0|127\.0\.0\.1)\s+$([regex]::Escape($dom))(\s|$)")
+}
 function PScanHosts([string]$sysRoot, $rules) {
   $hosts = Join-Path $sysRoot 'Windows\System32\drivers\etc\hosts'
   $txt = ''
   if (Test-Path -LiteralPath $hosts) { try { $txt = Get-Content -LiteralPath $hosts -Raw -ErrorAction SilentlyContinue } catch {} }
+  $evidence = @($script:PrtFindings | Where-Object { $_.Category -ne 'Bad Domain Blocklist' })
+  $badExtIds = @($rules.malicious_extensions | ForEach-Object { $_.id })
   foreach ($bd in $rules.bad_domains) {
     $dom = $bd.domain
-    if ($txt -notmatch "(?m)^\s*(0\.0\.0\.0|127\.0\.0\.1)\s+$([regex]::Escape($dom))(\s|$)") {
-      PAddFinding -Severity 'HIGH' -Category 'Bad Domain Blocklist' `
-        -Title "Known bad domain is not blocked in hosts: $dom" `
-        -Software "Windows hosts file" -Path $hosts `
-        -Source $bd.reason -Indicator $dom `
-        -ActionKind 'block_domain' -ActionDesc "Add '0.0.0.0 $dom' to hosts file (with backup)" `
-        -ActionTarget "$hosts|$dom" -Rules $rules
+    $blocked = PDomainInHosts $txt $dom
+    $hits = @()
+    foreach ($f in $evidence) {
+      $blob = "$($f.Title) $($f.Software) $($f.Path) $($f.Source) $($f.Indicator) $($f.ActionTarget)"
+      $hit = $blob -match [regex]::Escape($dom)
+      if (-not $hit -and $dom -match 'wln\.ink$') {
+        foreach ($id in $badExtIds) { if ($id -and $blob -match [regex]::Escape($id)) { $hit = $true; break } }
+        if (-not $hit -and $blob -match 'PDFViewer|7a9387331|tasTak') { $hit = $true }
+      }
+      if ($hit) { $hits += $f }
     }
+    if ($blocked) {
+      PLog "  $dom : blocked in hosts (kept). Remove blocks added by cleanup with:  cleanup -Unblock" 'Gray'
+      continue
+    }
+    if ($hits.Count -eq 0) {
+      PLog "  $dom : not blocked, and nothing on this PC refers to it. Not blocked ahead of time." 'Gray'
+      continue
+    }
+    $where = ($hits | Select-Object -First 1).Path
+    PAddFinding -Severity 'HIGH' -Category 'Bad Domain Blocklist' `
+      -Title "Domain $dom is tied to a finding on this PC but is not blocked in hosts" `
+      -Software "Windows hosts file" -Path $hosts `
+      -Source "$($bd.reason); seen in: $where" -Indicator $dom `
+      -ActionKind 'block_domain' -ActionDesc "Add '0.0.0.0 $dom' to hosts file (with backup; undo: cleanup -Unblock)" `
+      -ActionTarget "$hosts|$dom" -Rules $rules
+  }
+}
+
+# ---- Remove hosts blocks added by cleanup (-Unblock) ----
+function PUnblockHosts([string]$sysRoot, [string]$rootMode, $rules) {
+  $hosts = Join-Path $sysRoot 'Windows\System32\drivers\etc\hosts'
+  if (-not (Test-Path -LiteralPath $hosts)) { PLog "No hosts file at $hosts" 'Yellow'; return }
+  $domains = @($rules.bad_domains | ForEach-Object { $_.domain })
+  $lines = @(Get-Content -LiteralPath $hosts -ErrorAction SilentlyContinue)
+  $keep = New-Object System.Collections.ArrayList
+  $removed = New-Object System.Collections.ArrayList
+  foreach ($ln in $lines) {
+    $drop = $false
+    if ($ln -match '^\s*(0\.0\.0\.0|127\.0\.0\.1)\s+(\S+)') {
+      $d = $Matches[2]
+      if ($ln -match '#\s*cleanup-protect\s*$') { $drop = $true }
+      elseif ($domains -contains $d) { $drop = $true }
+    }
+    if ($drop) { [void]$removed.Add($ln) } else { [void]$keep.Add($ln) }
+  }
+  if ($removed.Count -eq 0) { PLog "No hosts blocks added by cleanup were found in $hosts. Nothing changed." 'Green'; return }
+  PLog "Hosts entries that cleanup added:" 'White'
+  foreach ($r in $removed) { PLog "  $r" }
+  if (-not $rootMode) {
+    $isAdm = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $isAdm) { PLog 'Run as Administrator to edit the hosts file (the Start Menu Cleanup menu already asks for admin).' 'Yellow'; return }
+  }
+  $ans = 'y'
+  if (-not ((Get-Variable -Name NoPrompt -ErrorAction SilentlyContinue) -and $NoPrompt)) {
+    $ans = Read-Host "  -> Remove these $($removed.Count) line(s) from hosts? [y/N]"
+  }
+  if ($ans -notmatch '^[Yy]') { PLog '  Cancelled - hosts file unchanged.' 'Yellow'; return }
+  $bakDir = Join-Path (Split-Path $script:PrtLog -Parent) '..\hosts-backup'
+  New-Item -ItemType Directory -Force -Path $bakDir | Out-Null
+  $bak = Join-Path $bakDir ("hosts-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.bak')
+  Copy-Item -LiteralPath $hosts -Destination $bak -Force
+  [IO.File]::WriteAllLines($hosts, [string[]]$keep, [Text.Encoding]::ASCII)
+  foreach ($r in $removed) { PLog "  [REMOVED] $r" 'Green' }
+  PLog "Backup of the old hosts file: $bak" 'Gray'
+  if (-not $rootMode) { ipconfig /flushdns | Out-Null }
+}
+
+# ---- Extension developer mode switch (-DevMode on|off) ----
+# on  = allow loading unpacked extensions while debugging (removes ExtensionDeveloperModeSettings)
+# off = put the block back (ExtensionDeveloperModeSettings=1)
+# DeveloperToolsAvailability (F12 DevTools) is never changed here.
+function PDevMode([string]$mode, [string]$rootMode) {
+  $mode = "$mode".Trim().ToLower()
+  if ($mode -notin 'on','off','status') { PLog 'Usage: cleanup -DevMode on | off | status' 'Yellow'; return }
+  $browsers = [ordered]@{
+    'Chrome' = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
+    'Edge'   = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
+    'Brave'  = 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave'
+  }
+  if ($mode -ne 'status' -and -not $rootMode) {
+    $isAdm = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $isAdm) { PLog 'Run as Administrator to change browser policies (the Start Menu Cleanup menu already asks for admin).' 'Yellow'; return }
+  }
+  foreach ($b in $browsers.Keys) {
+    $root = $browsers[$b]
+    if ($rootMode) { $root = 'HKCU:\Software\cleanup-devmode-test\' + $b }
+    $cur = $null
+    if (Test-Path $root) { $cur = (Get-ItemProperty -Path $root -Name 'ExtensionDeveloperModeSettings' -ErrorAction SilentlyContinue).ExtensionDeveloperModeSettings }
+    $state = $(if ($cur -eq 1) { 'developer mode DISALLOWED (block on)' } else { 'developer mode allowed' })
+    if ($mode -eq 'status') { PLog "  $b : $state" ; continue }
+    if ($mode -eq 'on') {
+      if ($null -ne $cur) { Remove-ItemProperty -Path $root -Name 'ExtensionDeveloperModeSettings' -ErrorAction SilentlyContinue }
+      PLog "  $b : extension developer mode allowed (restart the browser, then chrome://extensions > Developer mode)" 'Green'
+    } else {
+      if (-not (Test-Path $root)) { New-Item -Path $root -Force | Out-Null }
+      New-ItemProperty -Path $root -Name 'ExtensionDeveloperModeSettings' -PropertyType DWord -Value 1 -Force | Out-Null
+      PLog "  $b : extension developer mode disallowed again (ExtensionDeveloperModeSettings=1)" 'Green'
+    }
+    $dt = (Get-ItemProperty -Path $root -Name 'DeveloperToolsAvailability' -ErrorAction SilentlyContinue).DeveloperToolsAvailability
+    PLog "      F12 DevTools policy unchanged$(if ($null -ne $dt) { " (DeveloperToolsAvailability=$dt)" } else { '' })" 'Gray'
   }
 }
 
@@ -653,7 +755,7 @@ function PApplyFindings([string]$rootMode) {
           }
           $parent = Split-Path $hosts -Parent
           if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
-          Add-Content -LiteralPath $hosts -Value ("0.0.0.0 " + $dom) -Encoding ASCII
+          Add-Content -LiteralPath $hosts -Value ("0.0.0.0 " + $dom + " # cleanup-protect") -Encoding ASCII
           PLog "  [APPLIED] Blocked $dom in $hosts" 'Green'
         }
         'disable_task' {
@@ -788,6 +890,17 @@ function Invoke-ProtectRequest {
   $script:PrtLog    = Join-Path $logDir "protect-$stamp.log"
   $script:PrtBakDir = Join-Path $baseDir "protect-backup\$stamp"
 
+  $devModeArg = ''
+  if (Get-Variable -Name DevMode -ErrorAction SilentlyContinue) { $devModeArg = "$DevMode" }
+  $wantUnblock = [bool]((Get-Variable -Name Unblock -ErrorAction SilentlyContinue) -and $Unblock)
+  if ($devModeArg -or $wantUnblock) {
+    $rm = ''
+    if ((Get-Variable -Name ProtectRoot -ErrorAction SilentlyContinue) -and $ProtectRoot) { $rm = $ProtectRoot }
+    if ($wantUnblock) { PSection 'Remove hosts blocks added by cleanup'; PUnblockHosts $(if ($rm) { $rm } else { 'C:\' }) $rm $rules }
+    if ($devModeArg) { PSection "Extension developer mode: $devModeArg"; PDevMode $devModeArg $rm }
+    return
+  }
+
   if ((Get-Variable -Name UndoProtect -ErrorAction SilentlyContinue) -and $UndoProtect) {
     PSection "Undo last -Protect -Apply"
     PUndoProtect $baseDir
@@ -821,7 +934,7 @@ function Invoke-ProtectRequest {
   PScanHiddenProfiles $profiles $rules
   PSection "5. Remote-access tools (review only)"
   PScanRATs $sysRoot $profiles $rules
-  PSection "6. Known bad domains blocklist (hosts)"
+  PSection "6. Hosts blocks (only domains tied to a finding on this PC)"
   PScanHosts $sysRoot $rules
   PSection "7. AI-agent spying, hooks & MCP servers"
   PScanAISpying $profiles $rules

@@ -1,0 +1,100 @@
+name: Test Windows scripts and compare with CCleaner
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse every PowerShell script
+        shell: pwsh
+        run: |
+          $bad = 0
+          Get-ChildItem windows\*.ps1, benchmarks\*.ps1 | ForEach-Object {
+            $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errs)
+            if ($errs -and $errs.Count) { $bad++; Write-Host "$($_.Name):"; $errs | ForEach-Object { Write-Host "  $($_.Message)" } }
+            else { Write-Host "$($_.Name): ok" }
+          }
+          if ($bad) { throw "$bad script(s) have syntax errors" }
+
+      - name: Build cleanup.exe
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File windows\build-exe.ps1 -Version 2.3.0 -Output "$PWD\dist\cleanup.exe"
+
+      - name: Smoke test cleanup.exe and the scripts
+        shell: powershell
+        run: |
+          $v = & .\dist\cleanup.exe --version
+          Write-Host $v
+          if ($v -notmatch '2\.3\.0') { throw "unexpected version: $v" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File windows\cleanup-core.ps1 -DryRun -NoChart | Select-Object -Last 5
+          if ($LASTEXITCODE) { throw 'dry run failed' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File windows\cleanup-core.ps1 -Protect | Tee-Object protect.txt
+          if ($LASTEXITCODE) { throw 'protect failed' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File windows\cleanup-core.ps1 -DevMode status
+          powershell -NoProfile -ExecutionPolicy Bypass -File windows\cleanup-core.ps1 -DevMode on
+          powershell -NoProfile -ExecutionPolicy Bypass -File windows\cleanup-core.ps1 -DevMode status
+          foreach ($k in 'HKLM:\SOFTWARE\Policies\Google\Chrome','HKLM:\SOFTWARE\Policies\Microsoft\Edge','HKLM:\SOFTWARE\Policies\BraveSoftware\Brave') {
+            $c = (Get-ItemProperty -Path $k -Name ExtensionDeveloperModeSettings -ErrorAction SilentlyContinue).ExtensionDeveloperModeSettings
+            if ($c -eq 1) { throw "-DevMode on left the block in $k" }
+          }
+          powershell -NoProfile -ExecutionPolicy Bypass -File windows\cleanup-core.ps1 -DevMode off
+          foreach ($k in 'HKLM:\SOFTWARE\Policies\Google\Chrome','HKLM:\SOFTWARE\Policies\Microsoft\Edge','HKLM:\SOFTWARE\Policies\BraveSoftware\Brave') {
+            $c = (Get-ItemProperty -Path $k -Name ExtensionDeveloperModeSettings -ErrorAction SilentlyContinue).ExtensionDeveloperModeSettings
+            if ($c -ne 1) { throw "-DevMode off did not restore the block in $k" }
+            $dt = (Get-ItemProperty -Path $k -Name DeveloperToolsAvailability -ErrorAction SilentlyContinue).DeveloperToolsAvailability
+            if ($null -ne $dt) { throw "DevTools policy changed in $k" }
+          }
+          $hosts = "$env:SystemRoot\System32\drivers\etc\hosts"
+          Add-Content -LiteralPath $hosts -Value "0.0.0.0 wln.ink`r`n0.0.0.0 example-keep.test"
+          powershell -NoProfile -ExecutionPolicy Bypass -File windows\cleanup-core.ps1 -Unblock -NoPrompt
+          $h = Get-Content -LiteralPath $hosts
+          $h | Write-Host
+          if ($h -match 'wln\.ink') { throw '-Unblock did not remove the wln.ink block' }
+          if (-not ($h -match 'example-keep.test')) { throw '-Unblock removed an unrelated hosts line' }
+
+      - name: install.bat adds a Start Menu entry and no Desktop shortcut
+        shell: cmd
+        run: |
+          call windows\install.bat < nul
+          type "%ProgramData%\Microsoft\Windows\Start Menu\Programs\Cleanup.bat"
+          findstr /C:"C:\Tools\cleanup\cleanup.bat" "%ProgramData%\Microsoft\Windows\Start Menu\Programs\Cleanup.bat" || exit /b 1
+          if exist "%PUBLIC%\Desktop\Cleanup.bat" exit /b 1
+          if exist "%USERPROFILE%\Desktop\Cleanup.bat" exit /b 1
+          exit /b 0
+
+      - name: Download CCleaner portable
+        id: cc
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $zip = "$env:RUNNER_TEMP\ccleaner-portable.zip"
+          Invoke-WebRequest -Uri 'https://download.ccleaner.com/portable/ccsetup641.zip' -OutFile $zip -UserAgent 'Mozilla/5.0'
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\ccleaner" -Force
+          Get-ChildItem "$env:RUNNER_TEMP\ccleaner" | Select-Object Name, Length | Format-Table
+          $exe = Join-Path "$env:RUNNER_TEMP\ccleaner" 'CCleaner64.exe'
+          if (-not (Test-Path $exe)) { throw 'CCleaner64.exe not in the portable zip' }
+          "exe=$exe" >> $env:GITHUB_OUTPUT
+
+      - name: Compare pc-cleanup with CCleaner
+        shell: pwsh
+        run: |
+          $exe = '${{ steps.cc.outputs.exe }}'
+          pwsh -NoProfile -File benchmarks\compare_ccleaner_windows.ps1 -RepoRoot "$PWD" -CCleanerExe $exe -OutDir "$PWD\bench-out"
+          Get-Content bench-out\compare_ccleaner_results.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ccleaner-comparison
+          path: bench-out/

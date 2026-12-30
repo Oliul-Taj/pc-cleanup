@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  cleanup — macOS disk, tracking & AI-spyware/malware cleaner (v2.2)
-#  NOTE: Written for macOS (bash/zsh) and syntax-checked on Linux; NOT YET
-#        tested on real Mac hardware. Dry-run is always the default.
+#  cleanup — macOS disk, tracking & AI-spyware/malware cleaner (v2.3)
+#  NOTE: Tested on GitHub's macOS runner (real macOS), not on physical Mac
+#        hardware. Dry-run is always the default.
 #
 #  Usage:
 #    ./cleanup.sh              dry run (default): preview caches/logs/trash
@@ -11,7 +11,8 @@
 #                              browser & AI-app telemetry cleanup
 #    ./cleanup.sh --protect [--apply | --undo]
 #                              scan LaunchAgents/Daemons, extensions, hidden
-#                              profiles, /etc/hosts bad domains & AI hooks
+#                              profiles, hosts blocks tied to a finding & AI hooks
+#    ./cleanup.sh --unblock    remove hosts blocks that cleanup added
 #
 #  Never touched: Keychain, saved passwords, cookies, logins, browser history,
 #  extensions, ~/.gemini, bank/finance apps, SIP paths, personal documents.
@@ -26,7 +27,8 @@ case "${1:-}" in
   -u|--user)       MODE="user" ;;
   --tracking)      MODE="tracking" ;;
   --protect)       MODE="protect" ;;
-  -h|--help)       sed -n '2,22p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  --unblock)       MODE="unblock" ;;
+  -h|--help)       sed -n '2,19p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "Unknown option: $1 (try --help)"; exit 1 ;;
 esac
 
@@ -35,8 +37,8 @@ size_b() { du -sk "$@" 2>/dev/null | awk '{s+=$1} END{print s*1024}'; }
 running() { pgrep -ix "$1" >/dev/null 2>&1; }
 
 if [ "$MODE" = "dry" ] || [ "$MODE" = "user" ]; then
-  echo "macOS Cleanup v2.2  [$( [ "$MODE" = "dry" ] && echo "DRY RUN - nothing deleted" || echo "APPLY - user caches/logs/trash" )]"
-  echo "NOTE: Untested on real Mac hardware — review the preview before applying."
+  echo "macOS Cleanup v2.3  [$( [ "$MODE" = "dry" ] && echo "DRY RUN - nothing deleted" || echo "APPLY - user caches/logs/trash" )]"
+  echo "NOTE: Tested on GitHub's macOS runner, not on physical Mac hardware. Review the preview before applying."
   TOTAL=0
   clean_dir() {
     local label="$1" p="$2"
@@ -86,7 +88,7 @@ if [ "$MODE" = "tracking" ]; then
   shift
   T_APPLY=0
   for a in "$@"; do [ "$a" = "--apply" ] && T_APPLY=1; done
-  echo "macOS Tracking Cleanup v2.2  [$( [ $T_APPLY -eq 1 ] && echo "APPLY" || echo "DRY RUN" )]"
+  echo "macOS Tracking Cleanup v2.3  [$( [ $T_APPLY -eq 1 ] && echo "APPLY" || echo "DRY RUN" )]"
   for p in \
     "$H/Library/Application Support/Google/Chrome/BrowserMetrics" \
     "$H/Library/Application Support/Google/Chrome/Crashpad/completed" \
@@ -126,7 +128,7 @@ for cand in (os.path.join(sdir, "protect-rules.json"), os.path.join(os.path.dirn
         except Exception: pass
 if not rules:
     rules = {
-        "version": "2.2.0",
+        "version": "2.3.0",
         "bad_domains": [{"domain": "wln.ink", "reason": "Known browser stealer C2"}, {"domain": "www.wln.ink", "reason": "Known browser stealer C2"}],
         "malicious_extensions": [{"id": "kklpcoclpjjfiboodbmcpogicnanoopp", "name": "PDF viewer (fake stealer extension)"}],
         "suspicious_cmdline_patterns": ["--remote-debugging-port", "--load-extension", "wln.ink", "FromBase64String"],
@@ -145,8 +147,8 @@ findings = []
 def add(sev, cat, title, path, tail):
     findings.append((sev, cat, title, path, tail))
 
-print(f"macOS AI-Spyware & Malware Protection v{rules.get('version','2.2.0')}   [{'APPLY' if APPLY else 'DRY RUN'}]")
-print("NOTE: Untested on real Mac hardware.")
+print(f"macOS AI-Spyware & Malware Protection v{rules.get('version','2.3.0')}   [{'APPLY' if APPLY else 'DRY RUN'}]")
+print("NOTE: Tested on GitHub's macOS runner, not on physical Mac hardware.")
 
 # 1. LaunchAgents & LaunchDaemons
 for ldir in (os.path.join(HOME, "Library", "LaunchAgents"), "/Library/LaunchAgents", "/Library/LaunchDaemons"):
@@ -185,12 +187,26 @@ for bname, rel in (("Chrome", "Google/Chrome"), ("Edge", "Microsoft Edge"), ("Br
                 elif val.get("location") in (4, 8):
                     add("HIGH", "Sideloaded Extension", f"Unpacked/cmdline extension {eid}", pf, f"{bname} location={val.get('location')}")
 
-# 3. /etc/hosts bad domains
-hosts_txt = open("/etc/hosts", "r", encoding="utf-8", errors="ignore").read() if os.path.isfile("/etc/hosts") else ""
+# 3. Hosts blocks: only for domains tied to something actually found on this Mac
+HOSTS = os.environ.get("CLEANUP_HOSTS", "/etc/hosts")
+hosts_txt = open(HOSTS, "r", encoding="utf-8", errors="ignore").read() if os.path.isfile(HOSTS) else ""
 missing = []
+prior = list(findings)
 for bd in bad_domains:
-    if not re.search(rf"(?m)^\s*(0\.0\.0\.0|127\.0\.0\.1)\s+{re.escape(bd)}(\s|$)", hosts_txt):
-        add("HIGH", "Bad Domain Blocklist", f"Domain not blocked in /etc/hosts: {bd}", "/etc/hosts", "Known browser stealer C2")
+    blocked = bool(re.search(rf"(?m)^\s*(0\.0\.0\.0|127\.0\.0\.1)\s+{re.escape(bd)}(\s|$)", hosts_txt))
+    tied = []
+    for sev, cat, title, path, tail in prior:
+        blob = f"{title} {path} {tail}"
+        hit = bd.lower() in blob.lower()
+        if not hit and bd.endswith("wln.ink"):
+            hit = any(i and i.lower() in blob.lower() for i in mal_exts)
+        if hit: tied.append(path)
+    if blocked:
+        print(f"  {bd} : blocked in {HOSTS} (kept). Remove blocks added by cleanup with:  ./cleanup.sh --unblock")
+    elif not tied:
+        print(f"  {bd} : not blocked, and nothing on this Mac refers to it. Not blocked ahead of time.")
+    else:
+        add("HIGH", "Bad Domain Blocklist", f"Domain {bd} is tied to a finding on this Mac but is not blocked", HOSTS, f"seen in: {tied[0]}")
         missing.append(bd)
 
 # 4. AI app configs
@@ -219,9 +235,55 @@ for i, (sev, cat, title, path, tail) in enumerate(findings, 1):
     print(f"  [{sev}] #{i} {cat}: {title}\n      Location: {path}\n      Tail    : {tail}")
 
 if missing and APPLY:
-    payload = "".join(f"0.0.0.0 {d}\n" for d in missing)
+    payload = "".join(f"0.0.0.0 {d} # cleanup-protect\n" for d in missing)
     r = subprocess.run(["sudo", "tee", "-a", "/etc/hosts"], input=payload, text=True, stdout=subprocess.DEVNULL, check=False)
     print("  [APPLIED] Updated /etc/hosts" if r.returncode == 0 else "  [WARN] Could not update /etc/hosts")
 PY
   exit 0
+fi
+
+if [ "$MODE" = "unblock" ]; then
+  python3 - <<'PY'
+import os, re, shutil, subprocess, sys, datetime
+HOSTS = os.environ.get("CLEANUP_HOSTS", "/etc/hosts")
+domains = ["wln.ink", "www.wln.ink"]
+try:
+    lines = open(HOSTS, encoding="utf-8", errors="ignore").read().splitlines(True)
+except OSError as e:
+    print(f"Cannot read {HOSTS}: {e}"); sys.exit(1)
+keep, removed = [], []
+for ln in lines:
+    m = re.match(r"^\s*(0\.0\.0\.0|127\.0\.0\.1)\s+(\S+)", ln)
+    drop = bool(m) and (re.search(r"#\s*cleanup-protect\s*$", ln.rstrip("\n")) is not None or m.group(2) in domains)
+    (removed if drop else keep).append(ln)
+if not removed:
+    print(f"No hosts blocks added by cleanup were found in {HOSTS}. Nothing changed."); sys.exit(0)
+print("Hosts entries that cleanup added:")
+for r in removed: print("  " + r.rstrip())
+ans = "n"
+if sys.stdin.isatty():
+    try: ans = input(f"  -> Remove these {len(removed)} line(s) from {HOSTS}? [y/N] ").strip().lower()
+    except EOFError: ans = "n"
+else:
+    print("  Not a terminal: nothing changed. Run ./cleanup.sh --unblock in Terminal to confirm.")
+if ans not in ("y", "yes"):
+    if sys.stdin.isatty(): print("  Cancelled - hosts file unchanged.")
+    sys.exit(0)
+bak = HOSTS + ".cleanup-backup-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+if os.geteuid() == 0 or os.access(HOSTS, os.W_OK):
+    shutil.copy2(HOSTS, bak)
+    open(HOSTS, "w", encoding="utf-8").writelines(keep)
+    rc = 0
+else:
+    import tempfile
+    fd, tmp = tempfile.mkstemp(prefix="hosts-cleanup-")
+    with os.fdopen(fd, "w", encoding="utf-8") as tf: tf.writelines(keep)
+    print("  Editing /etc/hosts needs your password (sudo).")
+    rc = subprocess.run(["sudo", "cp", "-p", HOSTS, bak], check=False).returncode
+    if rc == 0:
+        rc = subprocess.run(["sudo", "cp", tmp, HOSTS], check=False).returncode
+    os.unlink(tmp)
+print("Backup of the old hosts file: " + bak if rc == 0 else "  [WARN] Could not update the hosts file.")
+PY
+  exit $?
 fi

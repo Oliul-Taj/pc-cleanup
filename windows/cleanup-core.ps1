@@ -1,5 +1,5 @@
 <#
-  cleanup-core.ps1 - safe, free, open-source Windows system-drive (C:) cleanup  (v2.2)
+  cleanup-core.ps1 - safe, free, open-source Windows system-drive (C:) cleanup  (v2.3)
   A no-bloat alternative to CCleaner: no installer, no ads, no telemetry. Windows 10 / 11.
 
   cleanup              step by step: dry run first, then choose 1 / 2 / q
@@ -16,10 +16,16 @@
   cleanup -Tracking -UndoTracking   restore the settings changed by the last -Apply
   cleanup -ScanDrive D              report only: large folders and risk spots on another drive
 
-  AI-spyware & malware protection (v2.2, see protect-cleanup.ps1 next to this file):
+  AI-spyware & malware protection (v2.3, see protect-cleanup.ps1 next to this file):
   cleanup -Protect                  dry run: scan for browser stealers, spyware, bad tasks/hooks
   cleanup -Protect -Apply           preview first, ask Y/N, then block/quarantine (with backup)
   cleanup -Protect -UndoProtect     restore items changed by the last -Protect -Apply
+
+  v2.3:
+  cleanup -Unblock                  remove hosts blocks that cleanup added (asks Y/N, backup kept)
+  cleanup -DevMode on               allow extension developer mode in Chrome, Edge, Brave (for debugging)
+  cleanup -DevMode off              disallow extension developer mode again
+  cleanup -DevMode status           show the current setting
 
   Neither option deletes personal files (documents, photos, downloads you didn't approve)
   or core Windows files. Never touched: saved passwords, cookies, logins, history,
@@ -29,7 +35,7 @@
 param([switch]$DryRun, [switch]$User, [switch]$All, [switch]$NoPrompt, [switch]$RebuildSearchIndex,
       [switch]$NoChart, [switch]$Elevated, [switch]$Tracking, [switch]$Apply, [switch]$UndoTracking,
       [string]$ScanDrive, [switch]$Protect, [switch]$UndoProtect, [string]$ProtectRoot,
-      [switch]$MalwareFix, [switch]$RemoveCCleaner)
+      [switch]$MalwareFix, [switch]$RemoveCCleaner, [switch]$Unblock, [string]$DevMode)
 $ErrorActionPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 $Interactive = -not ($DryRun -or $User -or $All)
@@ -182,7 +188,7 @@ function After-Estimate($B) {
 # in that case the request is handled at the end of the appended part ($TrkDeferred).
 $TrkHere = $PSScriptRoot
 if (-not $TrkHere -and $PSCommandPath) { $TrkHere = Split-Path $PSCommandPath -Parent }
-$PrtWanted = [bool]($Protect -or $UndoProtect)
+$PrtWanted = [bool]($Protect -or $UndoProtect -or $Unblock -or $DevMode)
 $PrtDeferred = $false
 if ($PrtWanted) {
   $prtFile = Join-Path $TrkHere 'protect-cleanup.ps1'
@@ -230,7 +236,7 @@ if ($Interactive -and -not $TrkWanted -and -not $PrtWanted) {
   if (-not (Test-Path -LiteralPath $psExe)) { $psExe = 'powershell.exe' }
   while ($true) {
     Write-Host "`n============================================================" -ForegroundColor Cyan
-    Write-Host "  CLEANUP v2.2  (safe cleaner, tracking, spyware & malware)" -ForegroundColor White
+    Write-Host "  CLEANUP v2.3  (safe cleaner, tracking, spyware & malware)" -ForegroundColor White
     Write-Host "============================================================" -ForegroundColor Cyan
     Write-Host "  1) Preview           - dry run: see what can be freed (deletes nothing)"
     Write-Host "  2) Clean (User)      - clean your caches, temp, Recycle Bin"
@@ -239,8 +245,10 @@ if ($Interactive -and -not $TrkWanted -and -not $PrtWanted) {
     Write-Host "  5) Protect / Fix     - AI-spyware & malware scan + safe browser hardening"
     Write-Host "  6) Remove CCleaner   - remove CCleaner tasks, services & registry entries"
     Write-Host "  7) Undo              - restore last Tracking or Protect changes"
+    Write-Host "  8) Dev mode          - allow/disallow loading unpacked extensions (for debugging)"
+    Write-Host "  9) Unblock hosts     - remove hosts blocks that cleanup added"
     Write-Host "  q) Quit"
-    $choice = (Read-Host "`n  Choose [1-7, q]").Trim().ToLower()
+    $choice = (Read-Host "`n  Choose [1-9, q]").Trim().ToLower()
     switch ($choice) {
       '1' { & $psExe -NoProfile -ExecutionPolicy Bypass -File $Me -DryRun }
       '2' { & $psExe -NoProfile -ExecutionPolicy Bypass -File $Me -User }
@@ -268,9 +276,15 @@ if ($Interactive -and -not $TrkWanted -and -not $PrtWanted) {
         if ($u -eq 't') { & $psExe -NoProfile -ExecutionPolicy Bypass -File $Me -Tracking -UndoTracking }
         elseif ($u -eq 'p') { & $psExe -NoProfile -ExecutionPolicy Bypass -File $Me -Protect -UndoProtect }
       }
+      '8' {
+        & $psExe -NoProfile -ExecutionPolicy Bypass -File $Me -DevMode status
+        $d = (Read-Host "  Extension developer mode: (on) allow for debugging  or  (off) disallow again? [on/off]").Trim().ToLower()
+        if ($d -in 'on','off') { & $psExe -NoProfile -ExecutionPolicy Bypass -File $Me -DevMode $d }
+      }
+      '9' { & $psExe -NoProfile -ExecutionPolicy Bypass -File $Me -Unblock }
       'q' { exit 0 }
       ''  { exit 0 }
-      default { Write-Host "  Please enter 1-7 or q." -ForegroundColor Yellow }
+      default { Write-Host "  Please enter 1-9 or q." -ForegroundColor Yellow }
     }
   }
 }

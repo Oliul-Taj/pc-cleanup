@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  cleanup — safe disk cleanup + system health panel for Linux (v2.2)
+#  cleanup — safe disk cleanup + system health panel for Linux (v2.3)
 #
 #  cleanup              step by step: dry run first, then you choose 1 / 2 / 3 / q
 #  cleanup --dry-run    (-n) only show what WOULD be freed, delete nothing
@@ -18,10 +18,11 @@
 #  cleanup --tracking --apply  delete that tracking data and turn telemetry settings off
 #  cleanup --tracking --undo   restore the settings changed by the last --apply
 #
-#  AI-spyware & malware protection (v2.2):
+#  AI-spyware & malware protection (v2.3):
 #  cleanup --protect           dry run: scan extensions, tasks/units, stealer folders, AI hooks
 #  cleanup --protect --apply   preview first, ask y/N, then block/quarantine (with backup)
 #  cleanup --protect --undo    restore items changed by the last --protect --apply
+#  cleanup --unblock           remove hosts blocks that cleanup added (asks y/N, backup kept)
 #
 #  Never deletes personal files (documents, photos, downloads) or core system files.
 #  Never touched: saved passwords, cookies, logins/sessions, browser history, extensions
@@ -62,6 +63,7 @@ case "${1:-}" in
   --mem)           MODE=mem; case "${2:-}" in -n|--dry-run) MEM_DRY=dry ;; esac ;;
   --tracking)      MODE=tracking ;;
   --protect)       MODE=protect ;;
+  --unblock)       MODE=unblock ;;
   -h|--help)       sed -n '2,31p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "Unknown option: $1 (try --help)"; exit 1 ;;
 esac
@@ -1109,7 +1111,7 @@ EOF
 
 
 # =============================================================================
-#  AI-SPYWARE & MALWARE PROTECTION (--protect, v2.2)
+#  AI-SPYWARE & MALWARE PROTECTION (--protect, v2.3)
 #  Dry-run by default. Logs to ~/.local/share/cleanup/logs/.
 #  Quarantine & backups go to ~/.local/share/cleanup/protect-backup/.
 # =============================================================================
@@ -1171,7 +1173,7 @@ def load_rules():
             except Exception:
                 pass
     return {
-        "version": "2.2.0",
+        "version": "2.3.0",
         "bad_domains": [
             {"domain": "wln.ink", "reason": "Known browser credential stealer C2 (fake PDF viewer PowerShell stealer)"},
             {"domain": "www.wln.ink", "reason": "Known browser credential stealer C2 (fake PDF viewer PowerShell stealer)"},
@@ -1275,7 +1277,7 @@ def add(sev, cat, title, software, path, source, indicator="", action_kind="repo
     })
 
 mode_txt = "APPLY (preview first, confirmation required)" if APPLY else "DRY RUN (preview only - nothing changed)"
-log(f"AI-Spyware & Malware Protection v{rules.get('version','2.2.0')}   [{mode_txt}]", "1")
+log(f"AI-Spyware & Malware Protection v{rules.get('version','2.3.0')}   [{mode_txt}]", "1")
 
 # 1. Browser extensions, developer mode & .desktop launchers
 sec("1. Browser extensions, developer mode & launchers")
@@ -1491,17 +1493,33 @@ for rat in rules.get("remote_access_tools", []):
             rat["name"], found_path, f"Binary on PATH: {found_path} (verify intentional)",
             rat["match"], "report", "Report only (uninstall if you do not use it)")
 
-# 7. Known bad domains in /etc/hosts
-sec("7. Known bad domains blocklist (/etc/hosts)")
+# 7. Hosts blocks: only for domains tied to something actually found on this PC
+# v2.3: a domain on the known-bad list is NOT blocked ahead of time (pentesting-friendly).
+sec("7. Hosts blocks (only domains tied to a finding on this PC)")
 hosts_txt = ""
 try: hosts_txt = open("/etc/hosts", "r", encoding="utf-8", errors="ignore").read()
 except OSError: pass
+evidence = [f for f in findings if f["cat"] != "Bad Domain Blocklist"]
+bad_ext_ids = [m.get("id", "") for m in rules.get("malicious_extensions", [])]
 for bd in rules.get("bad_domains", []):
     dom = bd["domain"]
-    if not re.search(rf"(?m)^\s*(0\.0\.0\.0|127\.0\.0\.1)\s+{re.escape(dom)}(\s|$)", hosts_txt):
-        add("HIGH", "Bad Domain Blocklist", f"Known bad domain not blocked in /etc/hosts: {dom}",
-            "/etc/hosts", "/etc/hosts", bd.get("reason", ""), dom,
-            "block_domain", f"Add '0.0.0.0 {dom}' to /etc/hosts (asks for sudo password)", dom)
+    blocked = bool(re.search(rf"(?m)^\s*(0\.0\.0\.0|127\.0\.0\.1)\s+{re.escape(dom)}(\s|$)", hosts_txt))
+    hits = []
+    for f in evidence:
+        blob = f"{f['title']} {f['software']} {f['path']} {f['source']} {f['indicator']} {f['action_target']}"
+        hit = dom.lower() in blob.lower()
+        if not hit and dom.endswith("wln.ink"):
+            hit = any(i and i.lower() in blob.lower() for i in bad_ext_ids)
+        if hit: hits.append(f)
+    if blocked:
+        log(f"  {dom} : blocked in /etc/hosts (kept). Remove blocks added by cleanup with:  cleanup --unblock")
+        continue
+    if not hits:
+        log(f"  {dom} : not blocked, and nothing on this PC refers to it. Not blocked ahead of time.")
+        continue
+    add("HIGH", "Bad Domain Blocklist", f"Domain {dom} is tied to a finding on this PC but is not blocked in /etc/hosts",
+        "/etc/hosts", "/etc/hosts", f"{bd.get('reason', '')}; seen in: {hits[0]['path']}", dom,
+        "block_domain", f"Add '0.0.0.0 {dom}' to /etc/hosts (asks for sudo password; undo: cleanup --unblock)", dom)
 
 # 8. AI-agent spying, hooks & MCP servers
 sec("8. AI-agent spying, hooks & MCP servers")
@@ -1601,14 +1619,14 @@ if APPLY and actionable:
                 elif k == "block_domain":
                     if os.geteuid() == 0:
                         with open("/etc/hosts", "a", encoding="utf-8") as hf:
-                            hf.write(f"0.0.0.0 {f['action_target']}\n")
+                            hf.write(f"0.0.0.0 {f['action_target']} # cleanup-protect\n")
                         log(f"  [APPLIED] Blocked {f['action_target']} in /etc/hosts", "32")
                     else:
                         sudo_domains.append(f["action_target"])
             except Exception as e:
                 log(f"  [WARN] Could not apply #{idx}: {e}", "33")
         if sudo_domains:
-            payload = "".join(f"0.0.0.0 {d}\n" for d in sudo_domains)
+            payload = "".join(f"0.0.0.0 {d} # cleanup-protect\n" for d in sudo_domains)
             log(f"  [SUDO] Blocking {', '.join(sudo_domains)} in /etc/hosts (sudo password may be requested)...", "33")
             r = subprocess.run(["sudo", "tee", "-a", "/etc/hosts"], input=payload, text=True, stdout=subprocess.DEVNULL, check=False)
             if r.returncode == 0:
@@ -1628,7 +1646,7 @@ elif not APPLY and actionable:
         except EOFError:
             ans = "n"
         if ans in ("y", "yes"):
-            payload = "".join(f"0.0.0.0 {d}\n" for d in missing_doms)
+            payload = "".join(f"0.0.0.0 {d} # cleanup-protect\n" for d in missing_doms)
             r = subprocess.run(["sudo", "tee", "-a", "/etc/hosts"], input=payload, text=True, stdout=subprocess.DEVNULL, check=False)
             if r.returncode == 0:
                 log(f"  [APPLIED] Blocked {', '.join(missing_doms)} in /etc/hosts", "32")
@@ -1640,8 +1658,76 @@ PY
 }
 
 # =============================================================================
+#  UNBLOCK (--unblock, v2.3): remove hosts entries that cleanup added
+# =============================================================================
+unblock_hosts() {
+  need_py || return 1
+  CLEANUP_SELF="$SELF" python3 - <<'PY'
+import json, os, re, shutil, subprocess, sys, datetime
+SELF = os.environ["CLEANUP_SELF"]
+sdir = os.path.dirname(os.path.realpath(SELF))
+domains = []
+for cand in (os.path.join(sdir, "protect-rules.json"), os.path.join(os.path.dirname(sdir), "rules", "protect-rules.json")):
+    if os.path.isfile(cand):
+        try:
+            domains = [b["domain"] for b in json.load(open(cand, encoding="utf-8")).get("bad_domains", [])]
+            break
+        except Exception:
+            pass
+if not domains:
+    domains = ["wln.ink", "www.wln.ink"]
+HOSTS = os.environ.get("CLEANUP_HOSTS", "/etc/hosts")
+try:
+    lines = open(HOSTS, encoding="utf-8", errors="ignore").read().splitlines(True)
+except OSError as e:
+    print(f"Cannot read {HOSTS}: {e}"); sys.exit(1)
+keep, removed = [], []
+for ln in lines:
+    m = re.match(r"^\s*(0\.0\.0\.0|127\.0\.0\.1)\s+(\S+)", ln)
+    drop = bool(m) and (re.search(r"#\s*cleanup-protect\s*$", ln.rstrip("\n")) is not None or m.group(2) in domains)
+    (removed if drop else keep).append(ln)
+if not removed:
+    print(f"No hosts blocks added by cleanup were found in {HOSTS}. Nothing changed."); sys.exit(0)
+print("Hosts entries that cleanup added:")
+for r in removed: print("  " + r.rstrip())
+if sys.stdin.isatty():
+    try: ans = input(f"  -> Remove these {len(removed)} line(s) from {HOSTS}? [y/N] ").strip().lower()
+    except EOFError: ans = "n"
+else:
+    ans = "n"
+    print("  Not a terminal: nothing changed. Run  cleanup --unblock  in a terminal to confirm.")
+if ans not in ("y", "yes"):
+    if sys.stdin.isatty(): print("  Cancelled - hosts file unchanged.")
+    sys.exit(0)
+stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+if os.geteuid() == 0 or os.access(HOSTS, os.W_OK):
+    bak = f"{HOSTS}.cleanup-backup-{stamp}"
+    shutil.copy2(HOSTS, bak)
+    with open(HOSTS, "w", encoding="utf-8") as hf: hf.writelines(keep)
+    rc = 0
+else:
+    import tempfile
+    fd, tmp = tempfile.mkstemp(prefix="hosts-cleanup-")
+    with os.fdopen(fd, "w", encoding="utf-8") as tf: tf.writelines(keep)
+    bak = f"{HOSTS}.cleanup-backup-{stamp}"
+    print("  Editing /etc/hosts needs your password (sudo).")
+    rc = subprocess.run(["sudo", "cp", "-p", HOSTS, bak], check=False).returncode
+    if rc == 0:
+        rc = subprocess.run(["sudo", "cp", tmp, HOSTS], check=False).returncode
+    os.unlink(tmp)
+if rc == 0:
+    for r in removed: print("  [REMOVED] " + r.rstrip())
+    print(f"Backup of the old hosts file: {bak}")
+else:
+    print("  [WARN] Could not update the hosts file.")
+PY
+}
+
+# =============================================================================
 #  MAIN
 # =============================================================================
+if [ "$MODE" = "unblock" ]; then unblock_hosts; exit $?; fi
+
 if [ $SYS_ONLY -eq 1 ]; then          # root half of --all
   [ "$(id -u)" -ne 0 ] && { echo "--system-only must run as root"; exit 1; }
   sys_part; echo "$TOTAL" > "${CLEANUP_TOTAL_FILE:-/dev/null}" 2>/dev/null; exit 0
