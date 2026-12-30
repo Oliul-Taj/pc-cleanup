@@ -1,0 +1,15 @@
+pc-cleanup vs CCleaner - same seeded files on Windows
+Windows: Microsoft Windows Server 2025 Datacenter 10.0.26100
+Chrome running during the test: False
+Seed: 8 junk files (21.0 MB) and 4 keep files (Chrome Cookies, Login Data, History, a Documents note)
+
+pc-cleanup -DryRun: 1.03 s, seeded files deleted by the dry run: 0
+  Would free about 675 MB (plus whatever cleanmgr/DISM find). Free now: 27.6 GB
+pc-cleanup -User -NoPrompt: 1.23 s, junk removed 21.0 MB of 21.0 MB (100.0%), keep files removed 0 of 4
+
+CCleaner: D:\a\_temp\ccleaner\CCleaner64.exe (version 6.41.0.11567)
+CCleaner /AUTO: 3.84 s, exit code 0, junk removed 11.0 MB of 21.0 MB (52.4%), keep files removed 0 of 4
+  left: AppData\Local\Temp\bench-a.tmp
+  left: AppData\Local\Temp\bench-b.tmp
+  left: AppData\Local\Temp\bench-setup.log
+  left: AppData\Local\Temp\bench-folder\bench-c.tmp

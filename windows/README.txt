@@ -40,7 +40,7 @@ Tracking cleanup (browser and AI-app tracking, v2.1):
    Logs: %LOCALAPPDATA%\cleanup\logs\   Backups: %LOCALAPPDATA%\cleanup\tracking-backup\
    Keep tracking-cleanup.ps1 next to cleanup-core.ps1.
 
-AI-spyware & malware protection (v2.2):
+AI-spyware & malware protection (v2.3):
    cleanup -Protect                  dry run: scan browser extensions, tasks, stealer folders,
                                      hidden profiles, bad domains, and AI app hooks/MCP configs
    cleanup -Protect -Apply           preview first, ask Y/N, then block/quarantine (with backup)
@@ -48,6 +48,17 @@ AI-spyware & malware protection (v2.2):
    Logs: %LOCALAPPDATA%\cleanup\logs\   Backups: %LOCALAPPDATA%\cleanup\protect-backup\
    Keep protect-cleanup.ps1 (and protect-rules.json) next to cleanup-core.ps1.
    cleanup.exe --version              (exe only: prints the version)
+
+Hosts blocks and debugging (v2.3):
+   Protect does not block websites ahead of time. A known bad domain is proposed for the
+   hosts file only when something found on this PC refers to it. Existing blocks stay.
+   cleanup -Unblock                  remove hosts blocks that cleanup added (asks Y/N, backup kept)
+   cleanup -DevMode on               allow extension developer mode in Chrome, Edge, Brave
+                                     (to load unpacked extensions while debugging)
+   cleanup -DevMode off              disallow extension developer mode again
+   cleanup -DevMode status           show the current setting
+   F12 DevTools is not changed by -DevMode. Menu items: 8 = Dev mode, 9 = Unblock hosts.
+   install.bat adds a Cleanup entry to the Start Menu, never a Desktop shortcut.
 
 What it cleans:
    - browser CACHE only, for every profile: Chrome, Edge, Brave, Vivaldi, Opera, Firefox

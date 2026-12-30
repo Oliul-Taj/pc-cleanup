@@ -17,7 +17,7 @@ I wrote this cleaner in December 2026 because most "PC cleaner" tools are either
 
 ## Status and comparison
 
-- **Status:** Live release [`v2.0.0`](https://github.com/Oliul-Taj/pc-cleanup/releases/tag/v2.0.0) (Windows `cleanup.exe` and Linux/Windows scripts verified on GitHub Releases).
+- **Status:** Live release [`v2.3.0`](https://github.com/Oliul-Taj/pc-cleanup/releases/tag/v2.3.0). The Windows scripts and `cleanup.exe` are tested on GitHub's `windows-latest` runner, and the macOS script on `macos-latest`.
 - **Collaboration:** Collaboration is invited — open an issue or pull request, or reach out via my [GitHub profile](https://github.com/Oliul-Taj).
 - **Comparison:** Compared to GUI cleaners like [BleachBit](https://www.bleachbit.org/) and [CCleaner](https://www.ccleaner.com/), `pc-cleanup` ships as a single auditable bash script (51.3 KB, zero external dependencies) and PowerShell core, enforces dry-run by default, and skips running apps without touching registry or browser credentials.
 - **Measured benchmark:** Running `bash linux/cleanup.sh --dry-run` across 5 consecutive runs on Ubuntu via [`benchmarks/bench_dryrun.py`](benchmarks/bench_dryrun.py) completed in 27.35 s cold and 5.25–5.98 s warm (median 5.56 s, 79.7% faster after filesystem cache warm-up) with zero files deleted.
@@ -29,6 +29,12 @@ I wrote this cleaner in December 2026 because most "PC cleaner" tools are either
 ![pc-cleanup vs BleachBit preview comparison](assets/compare-bleachbit.png)
 
 ![Terminal output of the pc-cleanup vs BleachBit comparison](assets/compare-bleachbit-terminal.png)
+
+- **Side-by-side with CCleaner:** [`benchmarks/compare_ccleaner_windows.ps1`](benchmarks/compare_ccleaner_windows.ps1) seeds the same files on a GitHub `windows-latest` runner (Windows Server 2025): 8 junk files (21.0 MB of temp files, a temp log, Chrome cache, code cache and GPU cache, and a crash dump) plus 4 files that should be kept (Chrome Cookies, Login Data and History, and a note in Documents). pc-cleanup `-DryRun` deleted none of the seeded files. A pc-cleanup `-User` run on that seed removed all 21.0 MB of junk (100%) in 1.23 s. CCleaner 6.41 portable with `/AUTO` and its default settings, on a fresh copy of the same seed, removed 11.0 MB (52.4%) in 3.84 s and left the 4 user Temp files. Neither removed any of the 4 keep files.
+
+![pc-cleanup vs CCleaner comparison](assets/compare-ccleaner.png)
+
+![Terminal output of the pc-cleanup vs CCleaner comparison](assets/compare-ccleaner-terminal.png)
 
 ## Contents
 - [Quick start](#quick-start) — [Linux](#linux) · [Windows](#windows) · [macOS](#macos)

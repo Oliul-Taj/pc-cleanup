@@ -1,0 +1,38 @@
+{
+  "windows": "Microsoft Windows Server 2025 Datacenter 10.0.26100",
+  "chrome_running": false,
+  "seed_junk_bytes": 22020096,
+  "seed_keep_files": 4,
+  "pc-cleanup": {
+    "version": "2.3",
+    "dryrun_seconds": 1.03,
+    "dryrun_seed_files_deleted": 0,
+    "dryrun_summary": "Would free about 675 MB (plus whatever cleanmgr/DISM find). Free now: 27.6 GB",
+    "user_seconds": 1.23,
+    "junk_removed_bytes": 22020096,
+    "junk_removed": [
+      "AppData\\Local\\Temp\\bench-a.tmp",
+      "AppData\\Local\\Temp\\bench-b.tmp",
+      "AppData\\Local\\Temp\\bench-setup.log",
+      "AppData\\Local\\Temp\\bench-folder\\bench-c.tmp",
+      "AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data\\f_000001",
+      "AppData\\Local\\Google\\Chrome\\User Data\\Default\\Code Cache\\js\\d_000001",
+      "AppData\\Local\\Google\\Chrome\\User Data\\Default\\GPUCache\\data_1",
+      "AppData\\Local\\CrashDumps\\bench-app.exe.1234.dmp"
+    ],
+    "keep_removed": []
+  },
+  "CCleaner": {
+    "version": "6.41.0.11567",
+    "auto_seconds": 3.84,
+    "junk_removed_bytes": 11534336,
+    "junk_removed": [
+      "AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data\\f_000001",
+      "AppData\\Local\\Google\\Chrome\\User Data\\Default\\Code Cache\\js\\d_000001",
+      "AppData\\Local\\Google\\Chrome\\User Data\\Default\\GPUCache\\data_1",
+      "AppData\\Local\\CrashDumps\\bench-app.exe.1234.dmp"
+    ],
+    "keep_removed": null,
+    "note": ""
+  }
+}
