@@ -39,6 +39,8 @@ function Write-Seed {
     $fs = [IO.File]::Create($p)
     $fs.SetLength([int64]$seed[$rel][0])
     $fs.Close()
+    # older than 48 h, so cleaners that skip recent temp files are not held back
+    (Get-Item -LiteralPath $p).LastWriteTime = (Get-Date).AddDays(-3)
   }
 }
 function Clear-Seed {
