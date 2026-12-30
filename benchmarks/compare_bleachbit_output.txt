@@ -1,0 +1,20 @@
+Preview comparison on the same test home (25 files). Nothing deleted: True
+                                    pc-cleanup 2.1   BleachBit 6.0.7
+junk found                                 30.6 MB           26.6 MB
+junk found (%)                               100.0              86.9
+kept files listed                                0                 8
+median run time (s)                           0.32              0.17
+pc-cleanup missed junk: none
+pc-cleanup listed files that should be kept: none
+BleachBit missed junk: 
+    .cache/mesa_shader_cache/77
+    .npm/_cacache/content-v2/sha512/e5
+BleachBit listed files that should be kept: 
+    .bash_history
+    .cache/huggingface/hub/models--example/model.bin
+    .config/google-chrome/Default/Cookies
+    .config/google-chrome/Default/History
+    .config/google-chrome/Default/Login Data
+    .local/share/recently-used.xbel
+    .mozilla/firefox/ab12.default/cookies.sqlite
+    .mozilla/firefox/ab12.default/places.sqlite

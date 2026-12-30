@@ -24,6 +24,12 @@ I wrote this cleaner in December 2026 because most "PC cleaner" tools are either
 
 ![pc-cleanup dry-run benchmark](assets/benchmark-dryrun.png)
 
+- **Side-by-side with BleachBit:** [`benchmarks/compare_bleachbit.py`](benchmarks/compare_bleachbit.py) runs `pc-cleanup --dry-run` and [BleachBit](https://www.bleachbit.org/) 6.0.7 (`--preview --all-but-warning`) on the same test home of 25 files. pc-cleanup 2.1 found all 30.6 MB of known junk (100%); BleachBit found 26.6 MB (86.9%), so pc-cleanup found 15% more. BleachBit also listed 8 files that should be kept (browser cookies, history and saved-login data, shell history, recent files, a downloaded ML model); pc-cleanup listed none. BleachBit's preview was faster (0.17 s vs 0.32 s). Nothing was deleted.
+
+![pc-cleanup vs BleachBit preview comparison](assets/compare-bleachbit.png)
+
+![Terminal output of the pc-cleanup vs BleachBit comparison](assets/compare-bleachbit-terminal.png)
+
 ## Contents
 - [Quick start](#quick-start) — [Linux](#linux) · [Windows](#windows)
 - [Features](#features)

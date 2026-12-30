@@ -1,0 +1,35 @@
+{
+  "bleachbit_version": "6.0.7",
+  "pc_cleanup_version": "2.1",
+  "test_home_unchanged_after_previews": true,
+  "pc-cleanup": {
+    "junk_found_bytes": 30600200,
+    "junk_total_bytes": 30600200,
+    "junk_found_pct": 100.0,
+    "junk_files_missed": [],
+    "kept_files_listed": [],
+    "kept_files_listed_bytes": 0,
+    "median_seconds": 0.32
+  },
+  "BleachBit": {
+    "junk_found_bytes": 26600200,
+    "junk_total_bytes": 30600200,
+    "junk_found_pct": 86.9,
+    "junk_files_missed": [
+      ".cache/mesa_shader_cache/77",
+      ".npm/_cacache/content-v2/sha512/e5"
+    ],
+    "kept_files_listed": [
+      ".bash_history",
+      ".cache/huggingface/hub/models--example/model.bin",
+      ".config/google-chrome/Default/Cookies",
+      ".config/google-chrome/Default/History",
+      ".config/google-chrome/Default/Login Data",
+      ".local/share/recently-used.xbel",
+      ".mozilla/firefox/ab12.default/cookies.sqlite",
+      ".mozilla/firefox/ab12.default/places.sqlite"
+    ],
+    "kept_files_listed_bytes": 11550000,
+    "median_seconds": 0.17
+  }
+}
