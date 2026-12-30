@@ -6,6 +6,7 @@ All notable changes to this project are documented here. Format based on [Keep a
 
 ## [2.3.0] - 2026-12-30
 ### Added
+- **Commands and features:** a point-by-point reference in the README for every option on Windows, Linux and macOS, saying whether each one deletes, halts, restores or only reports.
 - **Windows:** `cleanup -DevMode on|off|status` allows, restores or shows the `ExtensionDeveloperModeSettings` policy for Chrome, Edge and Brave, so unpacked extensions can be loaded while debugging. F12 DevTools is not changed. Menu items 8 (Dev mode) and 9 (Unblock hosts).
 - **Unblock hosts blocks:** `cleanup --unblock` (Linux and macOS) and `cleanup -Unblock` (Windows) remove hosts entries that cleanup added, after a y/N question, and keep a backup of the old hosts file.
 - **macOS CI:** a GitHub Actions job on `macos-latest` runs `macos/cleanup.sh` (help, dry run, `--tracking`, `--protect`, `--unblock`) and fails on errors.

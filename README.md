@@ -40,6 +40,7 @@ I wrote this cleaner in December 2026 because most "PC cleaner" tools are either
 - [Quick start](#quick-start) — [Linux](#linux) · [Windows](#windows) · [macOS](#macos)
 - [Features](#features)
 - [Command-line options](#command-line-options)
+- [Commands and features](#commands-and-features) — [Windows](#commands-and-features--windows) · [Linux](#commands-and-features--linux) · [macOS](#commands-and-features--macos)
 - [Safety guarantees](#safety-guarantees)
 - [Configuration](#configuration)
 - [Repository layout](#repository-layout) · [Contributing](#contributing) · [License](#license)
@@ -165,6 +166,108 @@ Environment: `NO_COLOR=1` turns colors off. `CLEANUP_PROTECT` / `protect.list` a
 | `--version` | `cleanup.exe` only: print the version |
 
 `-DevMode` changes only `ExtensionDeveloperModeSettings`. The F12 DevTools policy is not changed by `on` or `off`. The menu (plain `cleanup`, or the Start Menu entry) has the same two actions as items 8 and 9. `install.bat` adds a Cleanup entry to the Start Menu and never creates a Desktop shortcut.
+
+## Commands and features
+
+One item per option. Each entry says whether the command deletes, stops something, changes settings or only reports.
+
+## Commands and features — Windows
+
+Type `cleanup` in a new PowerShell or Command Prompt window after installing. `cleanup.exe` accepts the same switches.
+
+### Starting Cleanup
+- `Start Menu > Cleanup` — Asks for administrator rights and opens the Cleanup menu; opening it deletes nothing.
+- `cleanup / cleanup.cmd` — Opens the Cleanup menu in the current terminal (PowerShell or Command Prompt); deletes nothing by itself.
+- `cleanup.bat` — Asks for administrator rights and opens the same menu, then waits for a key at the end; deletes nothing by itself.
+- `cleanup.exe [switches]` — Single-file launcher that runs the same menu or any of the switches below; nothing else to install for Tracking and Protect.
+- `cleanup.exe --version` — Only reports the version of cleanup.exe.
+- `windows\install.bat` — Copies the tool to C:\Tools\cleanup, adds that folder to the PATH and creates the Start Menu entry; creates no Desktop shortcut and deletes nothing.
+- `windows\install.bat /uninstall` — Deletes C:\Tools\cleanup, removes it from the PATH and removes the Start Menu entry.
+- `powershell -ExecutionPolicy Bypass -File windows\build-exe.ps1` — Builds cleanup.exe from the scripts (optional -Output, -Version and -Icon); deletes only its own temporary build files.
+
+### Cleanup menu
+- `1) Preview` — Runs a dry run and shows what can be freed; reports only.
+- `2) Clean (User)` — Runs cleanup -User: deletes your caches, temp files and the contents of the C: Recycle Bin, and asks before optional items.
+- `3) Clean (Full)` — Runs cleanup -All: deletes the same user files plus Windows system leftovers as administrator, and asks before big items.
+- `4) Tracking` — Shows the browser and AI-app tracking preview; answer y to delete that tracking data and turn telemetry off.
+- `5) Protect / Fix` — Shows the spyware and malware scan; answer y to quarantine or block the findings and then run the malware fix.
+- `6) Remove CCleaner` — Runs cleanup -RemoveCCleaner: removes leftover CCleaner tasks, services, registry entries and folders.
+- `7) Undo` — Choose t to restore tracking settings or p to restore items changed by Protect; deleted tracking data is not restored.
+- `8) Dev mode` — Shows the current extension developer mode setting, then on allows developer mode and off puts the restriction back.
+- `9) Unblock hosts` — Lists the hosts blocks that Cleanup added and, after y, removes them; keeps a backup.
+- `q) Quit` — Closes the menu; changes nothing.
+
+### Disk cleanup
+- `cleanup -DryRun` — Only reports what user and system cleanup would free, including estimates for optional items; deletes nothing.
+- `cleanup -User` — Deletes your temp files, browser and chat-app caches, crash dumps, thumbnails and the contents of the C: Recycle Bin without asking again; asks before developer caches and jump lists, and skips apps that are open.
+- `cleanup -All` — Asks for administrator rights, then does -User plus deletes Windows Temp, Windows Update and error-report leftovers and runs Disk Cleanup and DISM; asks before old Windows installations, driver caches, other large items and turning off hibernation.
+- `cleanup -User -NoPrompt / cleanup -All -NoPrompt` — Runs the chosen disk cleanup and answers no to every optional question; the normal caches and temp files are still deleted.
+- `cleanup -All -RebuildSearchIndex` — Also deletes the Windows Search index so Windows rebuilds it, without asking.
+- `cleanup -NoChart` — Add to a disk cleanup command to skip the before/after disk chart; does not change what is deleted.
+- `cleanup -ScanDrive D` — Only reports free space, autorun files, programs in the drive root and folders of 500 MB or more on another drive; deletes nothing (replace D with another drive letter).
+- `-Elevated` — Internal switch added when -All restarts itself as administrator; keeps the window open at the end.
+
+### Tracking cleanup
+- `cleanup -Tracking` — Only reports browser and AI-app tracking files and telemetry settings; deletes and changes nothing (writes a log).
+- `cleanup -Tracking -Apply` — Shows the preview and asks y/N; then deletes tracking data, metrics and crash reports, and halts telemetry by turning settings off (as administrator, also stops the Windows DiagTrack telemetry service and its tasks). Keeps cookies, logins and history.
+- `cleanup -Apply` — Must be combined with -Tracking or -Protect; used alone, it stops with a message and changes nothing.
+- `cleanup -UndoTracking / cleanup -Tracking -UndoTracking` — Restores the telemetry settings and services changed by the last tracking cleanup; deleted tracking files are not restored.
+- `-Tracking -Apply -NoPrompt / -Protect -Apply -NoPrompt` — Applies Tracking or Protect without the confirmation question; use only after reading the preview.
+
+### Protection, debugging and other tools
+- `cleanup -Protect` — Only reports spyware, stealers, suspicious extensions, startup entries and AI-app hooks, with where each came from; offers a hosts block only for a domain tied to something found on this PC.
+- `cleanup -Protect -Apply` — Shows the Protect preview and asks y/N; then moves suspicious files and extensions to quarantine, halts suspicious tasks and startup entries, and blocks malicious extensions and domains tied to the findings. Saves a backup.
+- `cleanup -UndoProtect / cleanup -Protect -UndoProtect` — Restores the quarantined files, tasks, settings and startup entries recorded by the last Protect run.
+- `cleanup -Protect -ProtectRoot <folder>` — Runs the Protect scan on an alternate root folder, for offline or test use; does not change browser policies on the running system.
+- `cleanup -MalwareFix` — Needs administrator rights; deletes the known PDF-viewer stealer's tasks, startup entries and leftover folders without asking, blocks its extension and disallows extension developer mode in Chrome, Edge and Brave, reports the hosts entries, and asks before a full Defender scan.
+- `cleanup -RemoveCCleaner` — Needs administrator rights; without asking, stops and deletes CCleaner and Piriform services and deletes their scheduled tasks, startup entries, registry entries and leftover program folders.
+- `cleanup -DevMode on` — Needs administrator rights; removes the restriction on extension developer mode in Chrome, Edge and Brave so you can load unpacked extensions while debugging. F12 DevTools is not changed.
+- `cleanup -DevMode off` — Needs administrator rights; halts extension developer mode again in Chrome, Edge and Brave. F12 DevTools is not changed.
+- `cleanup -DevMode status` — Only reports whether extension developer mode is allowed in Chrome, Edge and Brave.
+- `cleanup -Unblock` — Lists the hosts blocks that Cleanup added, asks y/N, saves a backup and removes those lines; needs administrator rights. Add -NoPrompt to remove them without asking.
+
+## Commands and features — Linux
+
+Linux has no `-DevMode` switch; turn browser extension developer mode on or off in the browser itself.
+
+- `cleanup` — Only reports what can be freed and shows disk and health information, then offers menu 1 (--user), 2 (--all), 3 (--mem) or q (quit, change nothing).
+- `cleanup --dry-run / cleanup -n` — Only reports what user and system cleanup would free; deletes nothing.
+- `cleanup --user / cleanup -u` — Deletes your app and browser caches, old app logs, crash dumps, Trash and broken symbolic links without asking again or needing a password; skips apps that are open.
+- `cleanup --all / cleanup -a` — Does --user, then uses sudo to delete package caches, unused packages, old kernels, old logs, disabled snaps and temp files older than 7 days without a separate question; offers the memory step afterwards in a terminal.
+- `cleanup --system-only` — Internal: the root half of --all; deletes the system leftovers only and must run as root.
+- `cleanup --dry-run --no-report` — Skips the disk chart and the health panel after a normal cleanup run; works the same way as the second option after --user or --all.
+- `cleanup --status` — Only reports battery, CPU, RAM and GPU health; deletes nothing.
+- `cleanup --mem` — Shows memory use, then asks y/N and clears reclaimable kernel caches with sudo; never closes apps or deletes files.
+- `cleanup --mem --dry-run` — Only reports how much memory clearing kernel caches would free; changes nothing.
+- `cleanup --protected` — Lists the folders in ~/.protected and deletes only those you answer y for, one at a time.
+- `cleanup --tracking` — Only reports browser and AI-app tracking data and telemetry settings; deletes and changes nothing (writes a log).
+- `cleanup --tracking --apply` — Shows the preview and asks y/N; then deletes tracking data and halts telemetry by turning settings off. Keeps cookies, logins and history.
+- `cleanup --tracking --undo` — Restores the telemetry settings changed by the last tracking cleanup; deleted tracking files are not restored.
+- `cleanup --tracking --dry-run` — Only reports tracking data; if given after --apply on the same command, cancels the apply.
+- `cleanup --protect` — Only reports spyware, suspicious extensions, startup services, stealers and AI-app hooks; in a terminal, if a found item refers to a known bad domain, it asks whether to block that domain in /etc/hosts.
+- `cleanup --protect --apply` — Shows the preview and asks y/N; then moves suspicious files to quarantine, turns off browser developer mode where flagged, halts suspicious user services, and blocks domains tied to the findings in /etc/hosts.
+- `cleanup --protect --undo` — Restores quarantined files, settings and services from the last Protect run; use --unblock to remove hosts blocks.
+- `cleanup --protect --dry-run` — Only reports what Protect finds; if given after --apply, cancels the apply.
+- `--apply / --undo` — Must follow --tracking or --protect; they have no effect as a first option.
+- `--yes / -y` — Add after --tracking --apply or --protect --apply to skip the confirmation question and apply the changes.
+- `cleanup --unblock` — Lists the hosts blocks that Cleanup added, asks y/N, saves a backup and removes those lines, using sudo if needed; without a terminal it changes nothing.
+- `cleanup --help / cleanup -h` — Only shows usage information.
+- `linux/install.sh` — Copies cleanup.sh to ~/.local/bin/cleanup; deletes nothing (PREFIX=/some/dir installs elsewhere).
+- `linux/install.sh --force / linux/install.sh -f` — Installs cleanup and overwrites an existing command of the same name even if it is a different tool.
+- `linux/install.sh --uninstall` — Deletes the installed ~/.local/bin/cleanup command if it is this tool; keeps your settings.
+
+## Commands and features — macOS
+
+Run these from the `macos` folder, or use `cleanup` in place of `./cleanup.sh` if you linked the script. The macOS script has no undo for deleted files.
+
+- `./cleanup.sh / ./cleanup.sh --dry-run / ./cleanup.sh -n` — Only reports user logs, Trash, browser caches, Homebrew leftovers and Xcode DerivedData; deletes nothing.
+- `./cleanup.sh --user / ./cleanup.sh -u` — Deletes the contents of user logs, Trash and browser caches without asking, runs Homebrew cleanup, and asks before deleting Xcode DerivedData.
+- `./cleanup.sh --tracking` — Only reports browser and AI-app metrics, crash reports and logs; deletes nothing.
+- `./cleanup.sh --tracking --apply` — Deletes those metrics, crash reports and logs without asking; does not change telemetry settings and cannot undo the deletion.
+- `./cleanup.sh --protect` — Only reports suspicious LaunchAgents and LaunchDaemons, browser extensions, and AI-app hooks; changes nothing.
+- `./cleanup.sh --protect --apply` — Never deletes files; if a finding refers to a known bad domain, it blocks that domain in /etc/hosts using sudo, and only reports everything else.
+- `./cleanup.sh --unblock` — Lists the hosts blocks that Cleanup added, asks y/N, saves a backup and removes those lines, using sudo if needed.
+- `./cleanup.sh --help / ./cleanup.sh -h` — Only shows usage information.
 
 ## Tracking cleanup (browser and AI apps)
 
