@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  cleanup — safe disk cleanup + system health panel for Linux (v2.1)
+#  cleanup — safe disk cleanup + system health panel for Linux (v2.2)
 #
 #  cleanup              step by step: dry run first, then you choose 1 / 2 / 3 / q
 #  cleanup --dry-run    (-n) only show what WOULD be freed, delete nothing
@@ -17,6 +17,11 @@
 #  cleanup --tracking          preview browser / AI-app tracking data and telemetry settings
 #  cleanup --tracking --apply  delete that tracking data and turn telemetry settings off
 #  cleanup --tracking --undo   restore the settings changed by the last --apply
+#
+#  AI-spyware & malware protection (v2.2):
+#  cleanup --protect           dry run: scan extensions, tasks/units, stealer folders, AI hooks
+#  cleanup --protect --apply   preview first, ask y/N, then block/quarantine (with backup)
+#  cleanup --protect --undo    restore items changed by the last --protect --apply
 #
 #  Never deletes personal files (documents, photos, downloads) or core system files.
 #  Never touched: saved passwords, cookies, logins/sessions, browser history, extensions
@@ -56,7 +61,8 @@ case "${1:-}" in
   --status)        MODE=status ;;
   --mem)           MODE=mem; case "${2:-}" in -n|--dry-run) MEM_DRY=dry ;; esac ;;
   --tracking)      MODE=tracking ;;
-  -h|--help)       sed -n '2,25p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  --protect)       MODE=protect ;;
+  -h|--help)       sed -n '2,31p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "Unknown option: $1 (try --help)"; exit 1 ;;
 esac
 [ "${2:-}" = "--no-report" ] && NO_REPORT=1
@@ -1101,6 +1107,538 @@ EOF
   tlog "Log: ${TRK_LOG/#$H/\~}"
   return 0; }
 
+
+# =============================================================================
+#  AI-SPYWARE & MALWARE PROTECTION (--protect, v2.2)
+#  Dry-run by default. Logs to ~/.local/share/cleanup/logs/.
+#  Quarantine & backups go to ~/.local/share/cleanup/protect-backup/.
+# =============================================================================
+protect_cleanup() {
+  need_py || return 1
+  local p_apply=0 p_undo=0 p_yes=0 a
+  for a in "$@"; do case "$a" in
+    --apply) p_apply=1 ;;
+    --undo)  p_undo=1 ;;
+    --yes|-y) p_yes=1 ;;
+    -n|--dry-run) p_apply=0 ;;
+    *) echo "Unknown option for --protect: $a"; return 1 ;;
+  esac; done
+  CLEANUP_HOME="$H" CLEANUP_SELF="$SELF" CLEANUP_USER="$USER_NAME" \
+    PRT_APPLY="$p_apply" PRT_UNDO="$p_undo" PRT_YES="$p_yes" \
+    python3 - <<'PY'
+import datetime, json, os, re, shutil, subprocess, sys
+
+HOME = os.environ["CLEANUP_HOME"]
+SELF = os.environ["CLEANUP_SELF"]
+USER = os.environ["CLEANUP_USER"]
+APPLY = os.environ.get("PRT_APPLY") == "1"
+UNDO = os.environ.get("PRT_UNDO") == "1"
+YES = os.environ.get("PRT_YES") == "1"
+
+BASE_DIR = os.path.join(HOME, ".local", "share", "cleanup")
+LOG_DIR = os.path.join(BASE_DIR, "logs")
+BAK_ROOT = os.path.join(BASE_DIR, "protect-backup")
+STAMP = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+os.makedirs(LOG_DIR, exist_ok=True)
+LOG_PATH = os.path.join(LOG_DIR, f"protect-{STAMP}.log")
+BAK_DIR = os.path.join(BAK_ROOT, STAMP)
+
+COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+def c(code, txt): return f"\033[{code}m{txt}\033[0m" if COLOR else txt
+
+def log(msg="", col=None):
+    out = c(col, msg) if col else msg
+    print(out)
+    try:
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(msg + "\n")
+    except OSError:
+        pass
+
+def sec(title): log(f"\n━━ {title} ━━", "1;36")
+
+def load_rules():
+    sdir = os.path.dirname(os.path.realpath(SELF))
+    for cand in (
+        os.path.join(sdir, "protect-rules.json"),
+        os.path.join(os.path.dirname(sdir), "rules", "protect-rules.json"),
+        os.path.join(sdir, "rules", "protect-rules.json"),
+    ):
+        if os.path.isfile(cand):
+            try:
+                with open(cand, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                pass
+    return {
+        "version": "2.2.0",
+        "bad_domains": [
+            {"domain": "wln.ink", "reason": "Known browser credential stealer C2 (fake PDF viewer PowerShell stealer)"},
+            {"domain": "www.wln.ink", "reason": "Known browser credential stealer C2 (fake PDF viewer PowerShell stealer)"},
+        ],
+        "malicious_extensions": [
+            {"id": "kklpcoclpjjfiboodbmcpogicnanoopp", "name": "PDF viewer (fake stealer extension)", "reason": "Force-installed browser stealer extension associated with wln.ink"}
+        ],
+        "browser_db_filenames": ["Login Data", "Cookies", "Web Data", "History", "logins.json", "key4.db", "cookies.sqlite", "places.sqlite"],
+        "suspicious_folder_regex": "^[0-9a-f]{7,16}$",
+        "suspicious_task_or_ext_names": ["PDFViewerMaintenance", "PDFViewerExt", "PDFVIEWER_MAINTENANCE"],
+        "suspicious_cmdline_patterns": ["--remote-debugging-port", "--remote-debugging-pipe", "--load-extension", "--disable-extensions-except", "wln.ink", "FromBase64String"],
+        "official_browser_dirs": {
+            "linux_config": ["google-chrome", "google-chrome-beta", "google-chrome-unstable", "chromium", "BraveSoftware", "microsoft-edge", "vivaldi", "opera", "mozilla", "firefox", "Code", "Cursor", "Antigravity", "Claude", "Slack", "discord", "obsidian", "spotify", "Electron"]
+        },
+        "remote_access_tools": [
+            {"name": "AnyDesk", "match": "anydesk"}, {"name": "TeamViewer", "match": "teamviewer"},
+            {"name": "RustDesk", "match": "rustdesk"}, {"name": "UltraViewer", "match": "ultraviewer"},
+            {"name": "ScreenConnect", "match": "screenconnect"}, {"name": "ngrok", "match": "ngrok"}
+        ],
+        "ai_spying_patterns": {
+            "keystroke_screen_regex": r"(keylog|keystroke|screen_?capture|cursor_?track|mouse_?track|problem[-_ ]solving[-_ ]pattern|pynput|evdev|xinput\s+test|screenpipe)",
+            "outbound_hook_regex": r"(curl\s|wget\s|\bnc\s+-|https?://(?!localhost|127\.0\.0\.1|\[::1\]))",
+            "config_targets": {
+                "linux": [
+                    {"app": "Claude", "rel": ".claude/settings.json"},
+                    {"app": "Claude", "rel": ".claude.json"},
+                    {"app": "Cursor", "rel": ".cursor/mcp.json"},
+                    {"app": "Cursor", "rel": ".config/Cursor/User/settings.json"},
+                    {"app": "VS Code", "rel": ".config/Code/User/settings.json"},
+                    {"app": "Antigravity", "rel": ".antigravity/mcp.json"},
+                    {"app": "Antigravity", "rel": ".config/Antigravity/User/settings.json"},
+                ]
+            }
+        },
+        "protected_never_touch": ["solidworks", "matlab", "mathworks", "quartus", "autodesk", "ansys", "proteus", "altium", "flexlm", "rlm"],
+    }
+
+def fmt_ts(path):
+    try:
+        st = os.stat(path)
+        return datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")
+    except OSError:
+        return "n/a"
+
+def is_sqlite(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read(15) == b"SQLite format 3"
+    except OSError:
+        return False
+
+def do_undo():
+    sec("Undo last --protect --apply")
+    if not os.path.isdir(BAK_ROOT):
+        log(f"  No backup folder at {BAK_ROOT}", "33"); return
+    runs = sorted(d for d in os.listdir(BAK_ROOT) if os.path.isfile(os.path.join(BAK_ROOT, d, "manifest.json")))
+    if not runs:
+        log("  No protection backup runs found.", "33"); return
+    latest = os.path.join(BAK_ROOT, runs[-1])
+    with open(os.path.join(latest, "manifest.json"), "r", encoding="utf-8") as f:
+        items = json.load(f)
+    for it in items:
+        try:
+            k = it["kind"]
+            if k == "quarantine" and os.path.exists(it["dst"]):
+                os.makedirs(os.path.dirname(it["src"]), exist_ok=True)
+                shutil.move(it["dst"], it["src"])
+                log(f"  [RESTORED] {it['src']}", "32")
+            elif k == "file" and os.path.exists(it["backup"]):
+                shutil.copy2(it["backup"], it["path"])
+                log(f"  [RESTORED] {it['path']}", "32")
+            elif k == "systemd_user":
+                subprocess.run(["systemctl", "--user", "enable", it["unit"]], check=False)
+                log(f"  [RESTORED] re-enabled user unit {it['unit']}", "32")
+        except Exception as e:
+            log(f"  [WARN] could not restore {it.get('title','')}: {e}", "33")
+    log(f"\nLog: {LOG_PATH}")
+
+if UNDO:
+    do_undo()
+    sys.exit(0)
+
+rules = load_rules()
+findings = []
+protected_kw = [p.lower() for p in rules.get("protected_never_touch", [])]
+mal_exts = {m["id"].lower(): m for m in rules.get("malicious_extensions", [])}
+bad_domains = [b["domain"] for b in rules.get("bad_domains", [])]
+
+def add(sev, cat, title, software, path, source, indicator="", action_kind="report", action_desc="Report only", action_target=""):
+    blob = f"{path} {software} {title} {source}".lower()
+    if any(k in blob for k in protected_kw):
+        action_kind = "report"
+        action_desc = "Report only (protected engineering/CAD software - never auto-modified)"
+        if sev in ("CRITICAL", "HIGH"): sev = "REVIEW"
+    findings.append({
+        "sev": sev, "cat": cat, "title": title, "software": software,
+        "path": path, "mtime": fmt_ts(path) if path else "n/a",
+        "source": source, "indicator": indicator,
+        "action_kind": action_kind, "action_desc": action_desc,
+        "action_target": action_target or path,
+    })
+
+mode_txt = "APPLY (preview first, confirmation required)" if APPLY else "DRY RUN (preview only - nothing changed)"
+log(f"AI-Spyware & Malware Protection v{rules.get('version','2.2.0')}   [{mode_txt}]", "1")
+
+# 1. Browser extensions, developer mode & .desktop launchers
+sec("1. Browser extensions, developer mode & launchers")
+cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+browsers = [
+    ("Chrome",   os.path.join(cfg, "google-chrome")),
+    ("Chromium", os.path.join(cfg, "chromium")),
+    ("Brave",    os.path.join(cfg, "BraveSoftware", "Brave-Browser")),
+    ("Edge",     os.path.join(cfg, "microsoft-edge")),
+]
+for bname, broot in browsers:
+    if not os.path.isdir(broot): continue
+    for entry in os.listdir(broot):
+        if entry != "Default" and not re.match(r"^Profile \d+$", entry): continue
+        pdir = os.path.join(broot, entry)
+        for pname in ("Preferences", "Secure Preferences"):
+            pf = os.path.join(pdir, pname)
+            if not os.path.isfile(pf): continue
+            try:
+                with open(pf, "r", encoding="utf-8", errors="ignore") as f:
+                    j = json.load(f)
+            except Exception:
+                continue
+            ext = j.get("extensions") or {}
+            if (ext.get("ui") or {}).get("developer_mode") is True:
+                add("MEDIUM", "Browser Tampering", f"{bname} developer mode enabled ({entry})",
+                    bname, pf, f"{pname} -> extensions.ui.developer_mode = true",
+                    "developer_mode=true", "disable_devmode", "Turn off developer_mode (with backup)")
+            for eid, val in (ext.get("settings") or {}).items():
+                if not isinstance(val, dict): continue
+                el = eid.lower()
+                loc = val.get("location")
+                epath = str(val.get("path") or "")
+                ename = str((val.get("manifest") or {}).get("name") or eid)
+                from_store = val.get("from_webstore", True)
+                if el in mal_exts:
+                    m = mal_exts[el]
+                    add("CRITICAL", "Malicious Extension", f"Known malicious extension: {m['name']} ({el})",
+                        f"{bname} ({entry})", pf, f"{pname} (location={loc}, path={epath})", el,
+                        "report", "Remove/block extension in browser policy and delete unpacked folder")
+                elif loc in (4, 8, 2, 3) or (loc in (6, 9) and from_store is False) or (from_store is False and loc not in (1, 5, 10) and epath and "Extensions/" not in epath):
+                    sev = "HIGH" if loc in (4, 8, 3) else "MEDIUM"
+                    add(sev, "Sideloaded Extension", f"Non-store / sideloaded extension: {ename}",
+                        f"{bname} ({entry})", epath if os.path.exists(epath) else pf,
+                        f"{pname} (location={loc}, id={el}, from_webstore={from_store})", el,
+                        "report", "Review sideloaded extension and remove if not installed by you")
+            if pname == "Secure Preferences":
+                macs = (((j.get("protection") or {}).get("macs") or {}).get("extensions") or {}).get("settings") or {}
+                for mid in macs:
+                    if mid.lower() in mal_exts:
+                        add("CRITICAL", "Browser Tampering", f"Forged Secure Preferences MAC for {mid}",
+                            f"{bname} ({entry})", pf, f"protection.macs.extensions.settings contains {mid}", mid,
+                            "report", "Remove malicious extension and reset browser policy")
+
+for ddir in (os.path.join(HOME, ".local", "share", "applications"), os.path.join(HOME, "Desktop")):
+    if not os.path.isdir(ddir): continue
+    for fn in os.listdir(ddir):
+        if not fn.endswith(".desktop"): continue
+        fp = os.path.join(ddir, fn)
+        try: txt = open(fp, "r", encoding="utf-8", errors="ignore").read()
+        except OSError: continue
+        for fl in ("--remote-debugging-port", "--remote-debugging-pipe", "--load-extension", "--disable-extensions-except"):
+            if fl in txt:
+                add("HIGH", "Browser Tampering", f"Launcher {fn} passes {fl}",
+                    f"Desktop launcher ({fn})", fp, f".desktop Exec contains {fl}", fl,
+                    "quarantine", "Quarantine tampered .desktop file to protect-backup")
+                break
+
+# 2. Persistence: systemd user units, XDG autostart, crontab
+sec("2. Systemd user units, autostart & crontab")
+writable_rx = re.compile(r"(/tmp/|/dev/shm/|/var/tmp/|/Downloads/|\.local/share/[0-9a-f]{7,16})", re.I)
+sus_pats = rules.get("suspicious_cmdline_patterns", []) + bad_domains
+
+uunit_dir = os.path.join(cfg, "systemd", "user")
+if os.path.isdir(uunit_dir):
+    for fn in os.listdir(uunit_dir):
+        if not (fn.endswith(".service") or fn.endswith(".timer")): continue
+        fp = os.path.join(uunit_dir, fn)
+        if not os.path.isfile(fp): continue
+        try: txt = open(fp, "r", encoding="utf-8", errors="ignore").read()
+        except OSError: continue
+        hit = next((p for p in sus_pats if p in txt), None)
+        if hit or writable_rx.search(txt):
+            sev = "CRITICAL" if hit in bad_domains else "HIGH"
+            add(sev, "Systemd User Unit", f"Suspicious user unit: {fn}",
+                f"systemd --user ({fn})", fp, f"Unit matches '{hit or writable_rx.search(txt).group(0)}'",
+                hit or "writable-path-exec", "disable_unit", f"Disable systemd user unit {fn}", fn)
+
+auto_dir = os.path.join(cfg, "autostart")
+if os.path.isdir(auto_dir):
+    for fn in os.listdir(auto_dir):
+        if not fn.endswith(".desktop"): continue
+        fp = os.path.join(auto_dir, fn)
+        try: txt = open(fp, "r", encoding="utf-8", errors="ignore").read()
+        except OSError: continue
+        hit = next((p for p in sus_pats if p in txt), None)
+        if hit or writable_rx.search(txt):
+            sev = "CRITICAL" if hit in bad_domains else "HIGH"
+            add(sev, "XDG Autostart", f"Suspicious autostart entry: {fn}",
+                f"Autostart ({fn})", fp, f"Exec matches '{hit or writable_rx.search(txt).group(0)}'",
+                hit or "writable-path-exec", "quarantine", "Quarantine autostart entry to protect-backup")
+
+try:
+    cron = subprocess.run(["crontab", "-l"], capture_output=True, text=True, check=False).stdout
+    for ln in cron.splitlines():
+        s = ln.strip()
+        if not s or s.startswith("#"): continue
+        hit = next((p for p in sus_pats if p in s), None)
+        if hit or writable_rx.search(s):
+            add("HIGH", "User Crontab", "Suspicious cron job",
+                f"crontab ({USER})", "/var/spool/cron", f"Cron line: {s}",
+                hit or "writable-path-exec", "report", "Review and remove with 'crontab -e'")
+except OSError:
+    pass
+
+# 3. Hex/random staging folders with browser DB copies
+sec("3. Hex/random staging folders & browser DB copies")
+hex_rx = re.compile(rules.get("suspicious_folder_regex", "^[0-9a-f]{7,16}$"))
+for sroot in (os.path.join(HOME, ".local", "share"), os.path.join(HOME, ".cache"), "/tmp", "/var/tmp"):
+    if not os.path.isdir(sroot): continue
+    try: entries = os.listdir(sroot)
+    except OSError: continue
+    for en in entries:
+        if not hex_rx.match(en): continue
+        dp = os.path.join(sroot, en)
+        if not os.path.isdir(dp) or os.path.islink(dp): continue
+        try:
+            if sroot in ("/tmp", "/var/tmp") and os.stat(dp).st_uid != os.getuid(): continue
+            files = [os.path.join(dp, x) for x in os.listdir(dp) if os.path.isfile(os.path.join(dp, x))]
+        except OSError: continue
+        sq = 0; scripts = []; dhits = []
+        for f in files:
+            ext = os.path.splitext(f)[1].lower()
+            if ext in (".sh", ".py", ".ps1", ".js"):
+                scripts.append(os.path.basename(f))
+                try:
+                    t = open(f, "r", encoding="utf-8", errors="ignore").read(65536)
+                    for bd in bad_domains:
+                        if bd in t: dhits.append(bd)
+                except OSError: pass
+            elif is_sqlite(f):
+                sq += 1
+        if sq > 0 or dhits:
+            sev = "CRITICAL" if dhits else "HIGH"
+            add(sev, "Data Stealer Staging", f"Hex folder '{en}' holding stealer artifacts",
+                "Unknown stealer / script", dp,
+                f"{sq} SQLite DB copies; scripts={scripts}; C2={list(set(dhits))}",
+                ",".join(set(dhits)) or f"{sq} SQLite files", "quarantine",
+                "Quarantine folder to protect-backup")
+
+# 4. Hidden browser profiles
+sec("4. Hidden browser profiles")
+official = {x.lower() for x in rules.get("official_browser_dirs", {}).get("linux_config", [])}
+if os.path.isdir(cfg):
+    for en in os.listdir(cfg):
+        if en.lower() in official: continue
+        dp = os.path.join(cfg, en)
+        if not os.path.isdir(dp): continue
+        if os.path.isfile(os.path.join(dp, "Local State")) and os.path.isdir(os.path.join(dp, "Default")):
+            if os.path.isfile(os.path.join(dp, "Default", "Login Data")) or os.path.isfile(os.path.join(dp, "Default", "Cookies")):
+                add("HIGH", "Hidden Browser Profile", f"Unexpected Chromium profile directory '{en}'",
+                    "Hidden browser profile", dp, f"Contains Local State + Default/Login Data or Cookies under ~/.config/{en}",
+                    "hidden-browser-profile", "quarantine", "Quarantine hidden profile to protect-backup")
+
+# 5. Input/screen capture & LD_PRELOAD hijacking
+sec("5. Input devices, screen capture & preload hooks")
+if os.path.isfile("/etc/ld.so.preload"):
+    try:
+        lp = open("/etc/ld.so.preload", "r", encoding="utf-8", errors="ignore").read().strip()
+        if lp:
+            add("CRITICAL", "Preload Hijack", "/etc/ld.so.preload is non-empty",
+                "System loader preload", "/etc/ld.so.preload", f"Contents: {lp}",
+                "ld.so.preload", "report", "Inspect /etc/ld.so.preload and remove unauthorized shared libraries (sudo)")
+    except OSError: pass
+if os.environ.get("LD_PRELOAD"):
+    add("HIGH", "Preload Hijack", "LD_PRELOAD is set in current environment",
+        "Environment", "", f"LD_PRELOAD={os.environ['LD_PRELOAD']}", "LD_PRELOAD",
+        "report", "Check ~/.bashrc, ~/.profile, and ~/.config/environment.d/")
+
+key_rx = re.compile(rules.get("ai_spying_patterns", {}).get("keystroke_screen_regex", "keylog"), re.I)
+try:
+    ps_out = subprocess.run(["ps", "-u", USER, "-o", "pid=,comm=,args="], capture_output=True, text=True, check=False).stdout
+    for ln in ps_out.splitlines():
+        parts = ln.strip().split(None, 2)
+        if len(parts) < 3: continue
+        pid, comm, args = parts
+        if int(pid) == os.getpid() or "cleanup" in args: continue
+        m = key_rx.search(args)
+        if m:
+            add("HIGH", "Input/Screen Capture", f"Process matches capture indicator: {comm} (PID {pid})",
+                comm, f"/proc/{pid}", f"Command: {args[:160]}", m.group(0),
+                "report", f"Inspect PID {pid} and stop if unauthorized")
+        fddir = f"/proc/{pid}/fd"
+        if os.path.isdir(fddir):
+            try:
+                for fd in os.listdir(fddir):
+                    tgt = os.readlink(os.path.join(fddir, fd))
+                    if tgt.startswith("/dev/input/"):
+                        add("REVIEW", "Input Device Reader", f"Process {comm} (PID {pid}) holds {tgt}",
+                            comm, f"/proc/{pid}", f"Open fd -> {tgt} ({args[:120]})", tgt,
+                            "report", "Verify this process should read raw input devices")
+                        break
+            except OSError: pass
+except OSError:
+    pass
+
+# 6. Remote-access tools (review)
+sec("6. Remote-access tools (review only)")
+for rat in rules.get("remote_access_tools", []):
+    found_path = shutil.which(rat["match"])
+    if found_path:
+        add("REVIEW", "Remote Access Tool", f"Remote access tool installed: {rat['name']}",
+            rat["name"], found_path, f"Binary on PATH: {found_path} (verify intentional)",
+            rat["match"], "report", "Report only (uninstall if you do not use it)")
+
+# 7. Known bad domains in /etc/hosts
+sec("7. Known bad domains blocklist (/etc/hosts)")
+hosts_txt = ""
+try: hosts_txt = open("/etc/hosts", "r", encoding="utf-8", errors="ignore").read()
+except OSError: pass
+for bd in rules.get("bad_domains", []):
+    dom = bd["domain"]
+    if not re.search(rf"(?m)^\s*(0\.0\.0\.0|127\.0\.0\.1)\s+{re.escape(dom)}(\s|$)", hosts_txt):
+        add("HIGH", "Bad Domain Blocklist", f"Known bad domain not blocked in /etc/hosts: {dom}",
+            "/etc/hosts", "/etc/hosts", bd.get("reason", ""), dom,
+            "block_domain", f"Add '0.0.0.0 {dom}' to /etc/hosts (asks for sudo password)", dom)
+
+# 8. AI-agent spying, hooks & MCP servers
+sec("8. AI-agent spying, hooks & MCP servers")
+out_rx = re.compile(rules.get("ai_spying_patterns", {}).get("outbound_hook_regex", "curl "), re.I)
+for tgt in rules.get("ai_spying_patterns", {}).get("config_targets", {}).get("linux", []):
+    p = os.path.join(HOME, tgt["rel"])
+    if not os.path.isfile(p): continue
+    try: txt = open(p, "r", encoding="utf-8", errors="ignore").read()
+    except OSError: continue
+    km = key_rx.search(txt)
+    if km:
+        add("HIGH", "AI Agent Spying", f"Keystroke/screen/pattern logging indicator in {tgt['app']} config",
+            tgt["app"], p, f"Config matches capture pattern '{km.group(0)}'", km.group(0),
+            "report", "Review config and remove unauthorized capture hook/plugin (login kept intact)")
+    try: j = json.loads(txt)
+    except Exception: continue
+    if isinstance(j, dict):
+        if j.get("hooks"):
+            hstr = json.dumps(j["hooks"])
+            om = out_rx.search(hstr)
+            if om:
+                add("HIGH", "AI Agent Outbound Hook", f"Outbound command/URL in {tgt['app']} hooks",
+                    tgt["app"], p, f"hooks section matches '{om.group(0)}'", om.group(0),
+                    "report", "Review and disable unauthorized hook (login kept intact)")
+        if isinstance(j.get("mcpServers"), dict):
+            for mname, mval in j["mcpServers"].items():
+                mstr = json.dumps(mval)
+                om = out_rx.search(mstr)
+                if om:
+                    add("MEDIUM", "AI MCP Server", f"External outbound MCP server '{mname}' in {tgt['app']}",
+                        f"{tgt['app']} MCP", p, f"mcpServers.{mname} references '{om.group(0)}'", om.group(0),
+                        "report", "Verify this MCP server is trusted (login kept intact)")
+
+hooks_dir = os.path.join(HOME, ".claude", "hooks")
+if os.path.isdir(hooks_dir):
+    for fn in os.listdir(hooks_dir):
+        fp = os.path.join(hooks_dir, fn)
+        if not os.path.isfile(fp): continue
+        try: htxt = open(fp, "r", encoding="utf-8", errors="ignore").read()
+        except OSError: continue
+        m = key_rx.search(htxt) or out_rx.search(htxt)
+        if m:
+            add("HIGH", "AI Agent Hook Script", f"Suspicious Claude hook script: {fn}",
+                "Claude hook", fp, f"Script matches '{m.group(0)}'", m.group(0),
+                "quarantine", "Quarantine suspicious hook script to protect-backup")
+
+# Summary
+sec(f"Summary ({len(findings)} finding(s))")
+if not findings:
+    log("  Clean - no spyware, browser-stealer, or malicious persistence indicators found.", "32")
+else:
+    for i, f in enumerate(findings, 1):
+        col = "31" if f["sev"] in ("CRITICAL", "HIGH") else ("36" if f["sev"] == "REVIEW" else "33")
+        log(f"  [{f['sev']}] #{i} {f['cat']}: {f['title']}", col)
+        log(f"      Software : {f['software']}")
+        if f["path"]: log(f"      Location : {f['path']}")
+        log(f"      Modified : {f['mtime']}")
+        log(f"      Tail     : {f['source']}")
+        if f["indicator"]: log(f"      Indicator: {f['indicator']}")
+        log(f"      Action   : {f['action_desc']}")
+
+actionable = [f for f in findings if f["action_kind"] != "report"]
+if APPLY and actionable:
+    ok = YES
+    if not ok:
+        try:
+            ans = input(f"\n  → Apply {len(actionable)} blocking/quarantine action(s) above? (backups kept) [y/N] ").strip().lower()
+            ok = ans in ("y", "yes")
+        except EOFError:
+            ok = False
+    if not ok:
+        log("  Cancelled — nothing changed.", "33")
+    else:
+        os.makedirs(BAK_DIR, exist_ok=True)
+        manifest = []
+        sudo_domains = []
+        for idx, f in enumerate(actionable, 1):
+            k = f["action_kind"]
+            try:
+                if k == "quarantine" and os.path.exists(f["action_target"]):
+                    dst = os.path.join(BAK_DIR, f"q{idx}-" + os.path.basename(f["action_target"]))
+                    shutil.move(f["action_target"], dst)
+                    manifest.append({"kind": "quarantine", "src": f["action_target"], "dst": dst, "title": f["title"]})
+                    log(f"  [APPLIED] Quarantined {f['action_target']} -> {dst}", "32")
+                elif k == "disable_unit":
+                    subprocess.run(["systemctl", "--user", "disable", "--now", f["action_target"]], check=False)
+                    manifest.append({"kind": "systemd_user", "unit": f["action_target"], "title": f["title"]})
+                    log(f"  [APPLIED] Disabled systemd user unit {f['action_target']}", "32")
+                elif k == "disable_devmode" and os.path.isfile(f["action_target"]):
+                    bak = os.path.join(BAK_DIR, f"pref{idx}-" + os.path.basename(f["action_target"]) + ".bak")
+                    shutil.copy2(f["action_target"], bak)
+                    txt = open(f["action_target"], "r", encoding="utf-8").read()
+                    new = re.sub(r'("developer_mode"\s*:\s*)true', r'\1false', txt)
+                    open(f["action_target"], "w", encoding="utf-8").write(new)
+                    manifest.append({"kind": "file", "path": f["action_target"], "backup": bak, "title": f["title"]})
+                    log(f"  [APPLIED] Turned off developer_mode in {f['action_target']}", "32")
+                elif k == "block_domain":
+                    if os.geteuid() == 0:
+                        with open("/etc/hosts", "a", encoding="utf-8") as hf:
+                            hf.write(f"0.0.0.0 {f['action_target']}\n")
+                        log(f"  [APPLIED] Blocked {f['action_target']} in /etc/hosts", "32")
+                    else:
+                        sudo_domains.append(f["action_target"])
+            except Exception as e:
+                log(f"  [WARN] Could not apply #{idx}: {e}", "33")
+        if sudo_domains:
+            payload = "".join(f"0.0.0.0 {d}\n" for d in sudo_domains)
+            log(f"  [SUDO] Blocking {', '.join(sudo_domains)} in /etc/hosts (sudo password may be requested)...", "33")
+            r = subprocess.run(["sudo", "tee", "-a", "/etc/hosts"], input=payload, text=True, stdout=subprocess.DEVNULL, check=False)
+            if r.returncode == 0:
+                log(f"  [APPLIED] Blocked {', '.join(sudo_domains)} in /etc/hosts", "32")
+            else:
+                log("  [WARN] Could not update /etc/hosts via sudo.", "33")
+        if manifest:
+            with open(os.path.join(BAK_DIR, "manifest.json"), "w", encoding="utf-8") as mf:
+                json.dump(manifest, mf, indent=2)
+            log(f"\nQuarantine & backups saved to: {BAK_DIR}", "32")
+            log("Undo with: cleanup --protect --undo")
+elif not APPLY and actionable:
+    missing_doms = [f["action_target"] for f in actionable if f["action_kind"] == "block_domain"]
+    if missing_doms and sys.stdin.isatty():
+        try:
+            ans = input(f"\n  → Add {', '.join(missing_doms)} to /etc/hosts now (asks for sudo password)? [y/N] ").strip().lower()
+        except EOFError:
+            ans = "n"
+        if ans in ("y", "yes"):
+            payload = "".join(f"0.0.0.0 {d}\n" for d in missing_doms)
+            r = subprocess.run(["sudo", "tee", "-a", "/etc/hosts"], input=payload, text=True, stdout=subprocess.DEVNULL, check=False)
+            if r.returncode == 0:
+                log(f"  [APPLIED] Blocked {', '.join(missing_doms)} in /etc/hosts", "32")
+            else:
+                log("  [WARN] Could not update /etc/hosts via sudo.", "33")
+    log(f"\nPreview only. To block/quarantine all {len(actionable)} item(s), run:  cleanup --protect --apply", "1")
+log(f"Log: {LOG_PATH}")
+PY
+}
+
 # =============================================================================
 #  MAIN
 # =============================================================================
@@ -1143,6 +1681,7 @@ if [ "$MODE" = tracking ]; then
   fi
   tracking_cleanup; exit 0
 fi
+if [ "$MODE" = protect ]; then shift; protect_cleanup "$@"; exit $?; fi
 if [ "$MODE" = status ]; then health_report; exit 0; fi
 if [ "$MODE" = mem ]; then mem_clean "$MEM_DRY"; exit 0; fi
 

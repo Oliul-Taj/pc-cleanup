@@ -4,6 +4,18 @@ All notable changes to this project are documented here. Format based on [Keep a
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-30
+### Added
+- **AI-spyware & malware protection** for Windows (`-Protect`, `-Protect -Apply`, `-Protect -UndoProtect`) and Linux (`--protect`, `--protect --apply`, `--protect --undo`):
+  - Shared, documented detection rules in `rules/protect-rules.json` (reusable by companion tools).
+  - Detects sideloaded/unpacked/malicious browser extensions, developer-mode tampering, forged Secure Preferences MACs, remote-debugging flags in shortcuts/launchers, persistence from user-writable folders (scheduled tasks, Startup, Run keys, systemd user units, XDG autostart, crontab), hex-named staging folders holding SQLite browser DB copies, hidden browser profiles, `/etc/ld.so.preload` / `LD_PRELOAD` / `/dev/input` readers (Linux), remote-access tools (review only), known bad domains in hosts, and AI-agent spying/outbound hooks in Claude, Cursor, VS Code, and Antigravity configs.
+  - Reports what each finding is, which software it belongs to, timestamps, and how it got there ("tail"). Dry-run by default; every quarantine/block action is backed up and logged with undo support.
+  - Never touches saved passwords, cookies, logins, `~/.gemini`, or protected engineering/CAD software (SolidWorks, MATLAB, etc.).
+- **Windows one-click menu & 64-bit PowerShell launcher:** double-clicking `cleanup.bat` self-elevates via UAC and opens a simple numbered menu (Preview, Clean User/Full, Tracking, Protect/Malware Fix, Remove CCleaner, Undo). Both `cleanup.cmd`/`cleanup.bat` and `cleanup.exe` (compiled as AnyCPU) always launch 64-bit PowerShell via `sysnative` when called from a 32-bit process.
+- **Safe browser policies:** `malware-fix.ps1` and `protect-cleanup.ps1` use `ExtensionDeveloperModeSettings=1` (keeping F12 DevTools usable) and only block confirmed malicious extension IDs without breaking store-installed or legitimate external extensions.
+- **Windows CCleaner cleanup helper:** `windows/remove-ccleaner.ps1` unregisters leftover CCleaner/Piriform tasks, stops/deletes services, and removes Run and uninstall registry entries.
+- **macOS support (untested on real Mac hardware):** `macos/cleanup.sh` adds caches/logs, `--tracking`, and `--protect` (LaunchAgents/LaunchDaemons, extensions, hosts, AI configs).
+
 ## [2.1.0] - 2026-12-30
 ### Added
 - **Tracking cleanup** for Linux (`--tracking`) and Windows (`-Tracking`): finds browser and AI-app tracking data (Chrome, Edge, Brave, Firefox, VS Code, Cursor, Antigravity, Claude desktop, Claude Code, ChatGPT desktop). Preview by default. `--tracking --apply` / `-Tracking -Apply` deletes tracking data that logins do not need and turns telemetry settings off instead of deleting anything a login depends on. Every settings change is backed up, and `--tracking --undo` / `-Tracking -UndoTracking` restores it. Each run writes a log.

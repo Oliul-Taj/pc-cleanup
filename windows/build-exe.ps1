@@ -18,7 +18,7 @@
 #>
 param(
   [string]$Output  = (Join-Path $PSScriptRoot 'dist\cleanup.exe'),
-  [string]$Version = '2.1.0',
+  [string]$Version = '2.2.0',
   [string]$Icon    = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -45,6 +45,12 @@ try {
     $terr = $null; $null = [System.Management.Automation.Language.Parser]::ParseFile($Trk, [ref]$null, [ref]$terr)
     if ($terr -and $terr.Count) { $terr | ForEach-Object { Write-Host $_.Message -ForegroundColor Red }; throw 'tracking-cleanup.ps1 has syntax errors - not building.' }
     $text = $text + "`r`n" + [IO.File]::ReadAllText($Trk) }
+  # v2.2: the protection module is appended, so cleanup.exe also supports -Protect
+  $Prt = Join-Path $PSScriptRoot 'protect-cleanup.ps1'
+  if (Test-Path -LiteralPath $Prt) {
+    $perr = $null; $null = [System.Management.Automation.Language.Parser]::ParseFile($Prt, [ref]$null, [ref]$perr)
+    if ($perr -and $perr.Count) { $perr | ForEach-Object { Write-Host $_.Message -ForegroundColor Red }; throw 'protect-cleanup.ps1 has syntax errors - not building.' }
+    $text = $text + "`r`n" + [IO.File]::ReadAllText($Prt) }
   [IO.File]::WriteAllText($coreCopy, $text, (New-Object Text.UTF8Encoding($true)))
 
   # 2) launcher source (C# 5 compatible, so it builds with the csc.exe inside Windows)
@@ -131,8 +137,15 @@ static class Program
         catch (Exception e) { Console.Error.WriteLine("cleanup: cannot unpack the script: " + e.Message); return 1; }
 
         ProcessStartInfo psi = new ProcessStartInfo();
-        psi.FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
-        if (!File.Exists(psi.FileName)) psi.FileName = "powershell.exe";
+        string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string sysNativePs = Path.Combine(winDir, @"sysnative\WindowsPowerShell\v1.0\powershell.exe");
+        string sys32Ps = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+        if (Environment.Is64BitOperatingSystem && !Environment.Is64BitProcess && File.Exists(sysNativePs))
+            psi.FileName = sysNativePs;
+        else if (File.Exists(sys32Ps))
+            psi.FileName = sys32Ps;
+        else
+            psi.FileName = "powershell.exe";
         StringBuilder a = new StringBuilder("-NoProfile -ExecutionPolicy Bypass -File " + Quote(script));
         foreach (string x in args) a.Append(' ').Append(Quote(x));
         psi.Arguments = a.ToString();
@@ -156,16 +169,15 @@ static class Program
   $csFile = Join-Path $tmp 'launcher.cs'
   [IO.File]::WriteAllText($csFile, $src, (New-Object Text.UTF8Encoding($false)))
 
-  # 3) compile with the csc.exe that ships with Windows
-  $csc = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
-  if (-not (Test-Path -LiteralPath $csc)) {
-    $csc = @("$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe", "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe") |
-           Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-  }
+  # 3) compile with the 64-bit csc.exe that ships with Windows (AnyCPU, not 32-bit preferred)
+  $csc = @("$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
+           (Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'),
+           "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe") |
+         Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
   if (Test-Path -LiteralPath $Output) { Remove-Item -LiteralPath $Output -Force }
   if ($csc) {
     Write-Host "Compiling with $csc ..." -ForegroundColor Cyan
-    $cargs = @('/nologo', '/target:exe', '/optimize+', "/out:$Output", "/resource:$coreCopy,cleanup-core.ps1")
+    $cargs = @('/nologo', '/target:exe', '/platform:anycpu', '/optimize+', "/out:$Output", "/resource:$coreCopy,cleanup-core.ps1")
     if ($Icon) { $cargs += "/win32icon:$Icon" }
     $cargs += $csFile
     & $csc @cargs

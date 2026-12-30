@@ -31,7 +31,7 @@ I wrote this cleaner in December 2026 because most "PC cleaner" tools are either
 ![Terminal output of the pc-cleanup vs BleachBit comparison](assets/compare-bleachbit-terminal.png)
 
 ## Contents
-- [Quick start](#quick-start) — [Linux](#linux) · [Windows](#windows)
+- [Quick start](#quick-start) — [Linux](#linux) · [Windows](#windows) · [macOS](#macos-untested-on-real-mac-hardware)
 - [Features](#features)
 - [Command-line options](#command-line-options)
 - [Safety guarantees](#safety-guarantees)
@@ -62,13 +62,37 @@ Pick whichever option you like — they all run the same cleaning logic (`window
 | **3. Run the script directly** | Double-click `windows\cleanup.bat`, or run `windows\install.bat` as administrator to make `cleanup` work in every terminal. | No exe, fully transparent. |
 
 ```bat
-cleanup.exe                 :: step by step: dry run, then choose 1 (-User) / 2 (-All) / q
+cleanup.exe                 :: opens the menu (Preview, Clean, Tracking, Protect, Remove CCleaner, Undo)
+cleanup.exe -Protect        :: dry run: scan for browser stealers, AI spyware, bad tasks/hooks
 cleanup.exe -DryRun         :: only show what would be freed
 cleanup.exe -User           :: your caches / temp / Recycle Bin (no admin)
 cleanup.exe -All            :: + system leftovers (asks for admin)
 ```
 
 > The exe is a thin launcher: it embeds `cleanup-core.ps1`, unpacks it to `%LOCALAPPDATA%\cleanup\` and runs it with Windows PowerShell, passing every argument through unchanged. The release exe is **not code-signed**, so Windows SmartScreen may warn — choose *More info → Run anyway*, or build it yourself (option 2) and compare.
+
+
+### macOS (untested on real Mac hardware)
+A bash/zsh script lives in `macos/cleanup.sh`. It covers user caches and logs (`~/Library/Caches`, `~/Library/Logs`, browser caches while closed, `~/.Trash`, optional Homebrew and Xcode DerivedData), `--tracking` for browser/AI-app telemetry, and `--protect` for `LaunchAgents`/`LaunchDaemons`, browser extensions, `/etc/hosts` bad domains, and AI app configs using the shared `rules/protect-rules.json`.
+
+> **Note:** `macos/cleanup.sh` has been syntax-checked on Linux but **not yet tested on real Mac hardware**. Always run the default dry run first and inspect the preview.
+
+```bash
+git clone https://github.com/Oliul-Taj/pc-cleanup.git
+cd pc-cleanup/macos
+chmod +x cleanup.sh
+./cleanup.sh                    # dry run (default)
+./cleanup.sh --user             # clean user caches, logs, browser caches, Trash
+./cleanup.sh --tracking         # preview browser / AI-app tracking data
+./cleanup.sh --protect          # dry run: scan LaunchAgents/Daemons, extensions & AI hooks
+```
+
+To use it as `cleanup` from any Terminal window:
+
+```bash
+mkdir -p ~/.local/bin
+ln -sf "$PWD/cleanup.sh" ~/.local/bin/cleanup
+```
 
 ## Features
 

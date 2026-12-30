@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version number to stamp on the exe (e.g. 2.0.0)'
+        description: 'Version number to stamp on the exe (e.g. 2.2.0)'
         required: false
-        default: '2.1.0'
+        default: '2.2.0'
 
 permissions:
   contents: write   # needed to attach files to a GitHub Release
@@ -26,7 +26,7 @@ jobs:
         run: |
           if ($env:GITHUB_REF -like 'refs/tags/v*') { $v = $env:GITHUB_REF_NAME.TrimStart('v') }
           elseif ('${{ github.event.inputs.version }}') { $v = '${{ github.event.inputs.version }}' }
-          else { $v = '2.0.0' }
+          else { $v = '2.2.0' }
           "version=$v" >> $env:GITHUB_OUTPUT
           Write-Host "Version: $v"
 
@@ -40,12 +40,15 @@ jobs:
           $out = & .\dist\cleanup.exe --version
           Write-Host $out
           if ($out -notmatch '^cleanup \d') { throw "unexpected --version output: $out" }
+          $an = [System.Reflection.AssemblyName]::GetAssemblyName("$PWD\dist\cleanup.exe")
+          Write-Host "ProcessorArchitecture: $($an.ProcessorArchitecture)"
+          if ($an.ProcessorArchitecture -eq 'X86') { throw "cleanup.exe must not be X86-only" }
 
       - name: Package release files
         shell: powershell
         run: |
-          Copy-Item windows\cleanup-core.ps1, windows\tracking-cleanup.ps1, windows\cleanup.bat, windows\cleanup.cmd, windows\install.bat, windows\README.txt dist\
-          Compress-Archive -Path dist\cleanup-core.ps1, dist\tracking-cleanup.ps1, dist\cleanup.bat, dist\cleanup.cmd, dist\install.bat, dist\README.txt -DestinationPath dist\cleanup-windows-scripts.zip -Force
+          Copy-Item windows\cleanup-core.ps1, windows\tracking-cleanup.ps1, windows\protect-cleanup.ps1, windows\malware-fix.ps1, windows\remove-ccleaner.ps1, windows\cleanup.bat, windows\cleanup.cmd, windows\install.bat, windows\README.txt, rules\protect-rules.json dist\
+          Compress-Archive -Path dist\cleanup-core.ps1, dist\tracking-cleanup.ps1, dist\protect-cleanup.ps1, dist\malware-fix.ps1, dist\remove-ccleaner.ps1, dist\cleanup.bat, dist\cleanup.cmd, dist\install.bat, dist\README.txt, dist\protect-rules.json -DestinationPath dist\cleanup-windows-scripts.zip -Force
           (Get-FileHash dist\cleanup.exe -Algorithm SHA256).Hash.ToLower() + '  cleanup.exe' | Set-Content -Encoding ascii dist\cleanup.exe.sha256
           Get-ChildItem dist | Format-Table Name, Length
 

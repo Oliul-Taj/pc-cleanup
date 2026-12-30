@@ -39,6 +39,14 @@ Tracking cleanup (browser and AI-app tracking, v2.1):
    cleanup -ScanDrive D              report only: large folders and risk spots on drive D
    Logs: %LOCALAPPDATA%\cleanup\logs\   Backups: %LOCALAPPDATA%\cleanup\tracking-backup\
    Keep tracking-cleanup.ps1 next to cleanup-core.ps1.
+
+AI-spyware & malware protection (v2.2):
+   cleanup -Protect                  dry run: scan browser extensions, tasks, stealer folders,
+                                     hidden profiles, bad domains, and AI app hooks/MCP configs
+   cleanup -Protect -Apply           preview first, ask Y/N, then block/quarantine (with backup)
+   cleanup -Protect -UndoProtect     restore items changed by the last -Protect -Apply
+   Logs: %LOCALAPPDATA%\cleanup\logs\   Backups: %LOCALAPPDATA%\cleanup\protect-backup\
+   Keep protect-cleanup.ps1 (and protect-rules.json) next to cleanup-core.ps1.
    cleanup.exe --version              (exe only: prints the version)
 
 What it cleans:
