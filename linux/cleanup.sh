@@ -13,6 +13,11 @@
 #  cleanup --protected       review the optional ~/.protected folder (only if it exists)
 #  cleanup --help       (-h)
 #
+#  tracking cleanup (v2.1):
+#  cleanup --tracking          preview browser / AI-app tracking data and telemetry settings
+#  cleanup --tracking --apply  delete that tracking data and turn telemetry settings off
+#  cleanup --tracking --undo   restore the settings changed by the last --apply
+#
 #  Never deletes personal files (documents, photos, downloads) or core system files.
 #  Never touched: saved passwords, cookies, logins/sessions, browser history, extensions
 #  (ad blockers), bank/finance apps, app settings, anything on other/removable drives, and
@@ -50,7 +55,8 @@ case "${1:-}" in
   --protected)     MODE=protected ;;
   --status)        MODE=status ;;
   --mem)           MODE=mem; case "${2:-}" in -n|--dry-run) MEM_DRY=dry ;; esac ;;
-  -h|--help)       sed -n '2,23p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  --tracking)      MODE=tracking ;;
+  -h|--help)       sed -n '2,25p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "Unknown option: $1 (try --help)"; exit 1 ;;
 esac
 [ "${2:-}" = "--no-report" ] && NO_REPORT=1
@@ -812,6 +818,290 @@ mem_clean() {   # mem_clean [dry]
 }
 
 # =============================================================================
+#  tracking cleanup for Linux (v2.1) - part of cleanup.sh, runs only with --tracking
+#
+#  cleanup --tracking                 preview only (default): lists what would be deleted
+#                                     and which settings would be turned off
+#  cleanup --tracking --apply         do it (asks y/N first, after showing the preview)
+#  cleanup --tracking --undo          put back the settings changed by the last --apply
+#  extra: --yes   skip the y/N question
+#
+#  Deleted (logins do not need these): browser usage-metrics files (BrowserMetrics),
+#  crash reports, VS Code / Cursor / Antigravity / Claude crash dumps, Sentry queues,
+#  app logs, the Cursor AI code-tracking database, Firefox telemetry pings and crash
+#  reports, bounce-tracking (DIPS) databases.
+#  Turned off, not deleted: telemetry and crash-report settings of VS Code, Cursor and
+#  Antigravity, Firefox telemetry preferences, browser policies that stop metrics upload
+#  (needs sudo), environment flags in ~/.config/environment.d. Every change is backed up.
+#  Never touched: cookies, logins, Local State, tokens, sessions, browser history,
+#  extensions, ~/.gemini, passwords.
+#  Every run writes a log to ~/.local/state/cleanup/logs/.
+# =============================================================================
+TRK_STATE="${XDG_STATE_HOME:-$H/.local/state}/cleanup"
+TRK_STAMP=$(date +%Y%m%d-%H%M%S)
+TRK_LOGDIR="$TRK_STATE/logs"; TRK_BAKROOT="$TRK_STATE/tracking-backup"; TRK_BAK="$TRK_BAKROOT/$TRK_STAMP"
+TRK_LOG="$TRK_LOGDIR/tracking-$TRK_STAMP.log"
+TRK_APPLY=0; TRK_YES=0; TRK_UNDO=0; TRK_BYTES=0; TRK_CHANGES=0
+mkdir -p "$TRK_LOGDIR" 2>/dev/null
+tlog() { printf '%b\n' "$*"; printf '%b\n' "$*" | sed 's/\x1b\[[0-9;]*m//g' >> "$TRK_LOG" 2>/dev/null; }
+tsec() { tlog "\n${C}${B}== $1 ==${X}"; }
+
+TRK_NEVER='^(Cookies|Cookies-journal|Login Data.*|Local State|Web Data.*|History|History-journal|.*[Tt]oken.*|Sessions?|Sessions_Encrypted|Session Storage|sessionstore.*|Extensions|Local Extension Settings|Preferences|Secure Preferences|Network|places\.sqlite.*|cookies\.sqlite.*|logins\.json|key4\.db|cert9\.db|\.credentials\.json|config\.json|claude_desktop_config\.json)$'
+tsafe() { local b; b=$(basename -- "$1")
+  [[ "$b" =~ $TRK_NEVER ]] && return 1
+  case "$1" in */Network/*|"$H/.gemini"|"$H/.gemini"/*) return 1 ;; esac
+  is_protected "$1" && return 1
+  return 0; }
+
+# tdel PATH [contents] : delete a tracking path, or with 'contents' empty the folder but keep it
+tdel() { local p="$1" mode="${2:-whole}" s verb items=()
+  [ -e "$p" ] || return 0
+  if ! tsafe "$p"; then tlog "${Y}  SKIP (protected): ${p/#$H/\~}${X}"; return 0; fi
+  if [ "$mode" = contents ]; then
+    [ -d "$p" ] || return 0
+    local f; for f in "$p"/*; do [ -e "$f" ] || [ -L "$f" ] || continue; case "${f##*/}" in settings.dat|client_id) continue ;; esac; tsafe "$f" && items+=("$f"); done
+    [ ${#items[@]} -eq 0 ] && return 0
+    s=$(size_of "${items[@]}")
+  else s=$(size_of "$p"); fi
+  TRK_BYTES=$((TRK_BYTES + s))
+  verb="would delete"; [ $TRK_APPLY -eq 1 ] && verb="deleted"
+  tlog "$(printf '  %-12s %9s  %s' "$verb" "$(human "$s")" "${p/#$H/\~}")"
+  if [ $TRK_APPLY -eq 1 ]; then
+    if [ "$mode" = contents ]; then rm -rf --one-file-system -- "${items[@]}" 2>/dev/null || tlog "${Y}     could not delete (in use?): $p${X}"
+    else rm -rf --one-file-system -- "$p" 2>/dev/null || tlog "${Y}     could not delete (in use?): $p${X}"; fi
+  fi
+  return 0; }
+
+# backup a file (or record that it did not exist) and remember it for undo
+tbackup() { local p="$1" n
+  mkdir -p "$TRK_BAK"
+  n=$(printf '%03d' "$TRK_CHANGES")
+  if [ -e "$p" ]; then cp -p -- "$p" "$TRK_BAK/$n"; printf 'file\t%s\t%s\n' "$p" "$TRK_BAK/$n" >> "$TRK_BAK/manifest.tsv"
+  else printf 'file\t%s\tabsent\n' "$p" >> "$TRK_BAK/manifest.tsv"; fi
+  TRK_CHANGES=$((TRK_CHANGES + 1)); }
+
+# tsetjson LABEL FILE KEY JSONVALUE : set "key": value in JSON/JSONC, keeping comments
+tsetjson() { local label="$1" p="$2" key="$3" val="$4" out rc verb
+  out=$(TRK_KEY="$key" TRK_VAL="$val" python3 - "$p" <<'PY'
+import os, re, sys
+p = sys.argv[1]; key = os.environ["TRK_KEY"]; val = os.environ["TRK_VAL"]
+try:
+    t = open(p, encoding="utf-8-sig").read()
+except FileNotFoundError:
+    t = "{}\n"
+pat = re.compile(r'"' + re.escape(key) + r'"\s*:\s*("[^"]*"|true|false|null|-?\d+(\.\d+)?)')
+m = pat.search(t)
+if m:
+    cur = m.group(1)
+    if cur == val:
+        print("already"); sys.exit(0)
+    new = t[:m.start()] + '"' + key + '": ' + val + t[m.end():]
+    print(f"{key}: {cur} -> {val}")
+else:
+    i = t.find("{")
+    if i < 0:
+        print("notjson"); sys.exit(0)
+    rest = t[i+1:]
+    sep = "" if re.match(r"\s*}", rest) else ","
+    new = t[:i+1] + '\n  "' + key + '": ' + val + sep + rest
+    print(f"{key}: (not set) -> {val}")
+if os.environ.get("TRK_WRITE") == "1":
+    os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+    open(p, "w", encoding="utf-8").write(new)
+PY
+)
+  case "$out" in
+    already) tlog "  already off   $label ($key = $val)"; return 0 ;;
+    notjson) tlog "${Y}  SKIP  $label - $p is not a JSON object${X}"; return 0 ;;
+  esac
+  verb="would set"; [ $TRK_APPLY -eq 1 ] && verb="set"
+  tlog "$(printf '  %-12s %s: %s   [%s]' "$verb" "$label" "$out" "${p/#$H/\~}")"
+  if [ $TRK_APPLY -eq 1 ]; then
+    tbackup "$p"
+    TRK_WRITE=1 TRK_KEY="$key" TRK_VAL="$val" python3 - "$p" <<'PY' || tlog "${Y}     could not write $p${X}"
+import os, re, sys
+p = sys.argv[1]; key = os.environ["TRK_KEY"]; val = os.environ["TRK_VAL"]
+try: t = open(p, encoding="utf-8-sig").read()
+except FileNotFoundError: t = "{}\n"
+pat = re.compile(r'"' + re.escape(key) + r'"\s*:\s*("[^"]*"|true|false|null|-?\d+(\.\d+)?)')
+m = pat.search(t)
+if m: new = t[:m.start()] + '"' + key + '": ' + val + t[m.end():]
+else:
+    i = t.find("{"); rest = t[i+1:]
+    sep = "" if re.match(r"\s*}", rest) else ","
+    new = t[:i+1] + '\n  "' + key + '": ' + val + sep + rest
+os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+open(p, "w", encoding="utf-8").write(new)
+PY
+  fi
+  return 0; }
+
+TRK_FF_START='// BEGIN cleanup tracking-off (removed by --tracking --undo)'
+TRK_FF_PREFS='user_pref("toolkit.telemetry.enabled", false);
+user_pref("toolkit.telemetry.unified", false);
+user_pref("toolkit.telemetry.archive.enabled", false);
+user_pref("datareporting.healthreport.uploadEnabled", false);
+user_pref("datareporting.usage.uploadEnabled", false);
+user_pref("browser.crashReports.unsubmittedCheck.autoSubmit2", false);
+user_pref("app.shield.optoutstudies.enabled", false);
+user_pref("browser.discovery.enabled", false);'
+tfirefox() { local p="$1/user.js" verb
+  if [ -f "$p" ] && grep -qF "$TRK_FF_START" "$p"; then tlog "  already off   Firefox telemetry prefs   [${p/#$H/\~}]"; return 0; fi
+  verb="would add"; [ $TRK_APPLY -eq 1 ] && verb="added"
+  tlog "$(printf '  %-12s Firefox telemetry off (8 prefs)   [%s]' "$verb" "${p/#$H/\~}")"
+  if [ $TRK_APPLY -eq 1 ]; then
+    tbackup "$p"
+    printf '\n%s\n%s\n// END cleanup tracking-off\n' "$TRK_FF_START" "$TRK_FF_PREFS" >> "$p" || tlog "${Y}     could not write $p${X}"
+  fi
+  return 0; }
+
+# browser policy files (system folders, need sudo to write)
+TRK_POLICY='{"MetricsReportingEnabled": false}'
+tpolicy() { local label="$1" p="$2" dir verb
+  case "$label" in
+    Chrome*) [ -d /opt/google/chrome ] || command -v google-chrome >/dev/null 2>&1 || return 0 ;;
+    Edge*)   [ -d /opt/microsoft/msedge ] || command -v microsoft-edge >/dev/null 2>&1 || return 0 ;;
+    Brave*)  [ -d /opt/brave.com/brave ] || command -v brave-browser >/dev/null 2>&1 || return 0 ;;
+  esac
+  if [ -f "$p" ] && grep -q '"MetricsReportingEnabled"[[:space:]]*:[[:space:]]*false' "$p"; then tlog "  already off   $label"; return 0; fi
+  if [ -e "$p" ]; then tlog "${Y}  SKIP  $label - $p already exists with other settings; add \"MetricsReportingEnabled\": false to it yourself${X}"; return 0; fi
+  verb="would write"; [ $TRK_APPLY -eq 1 ] && verb="wrote"
+  if [ "$(id -u)" -ne 0 ] && ! sudo -n true 2>/dev/null; then
+    tlog "  needs sudo    $label - run:  echo '$TRK_POLICY' | sudo tee $p"; return 0; fi
+  tlog "$(printf '  %-12s %s   [%s]' "$verb" "$label" "$p")"
+  if [ $TRK_APPLY -eq 1 ]; then
+    mkdir -p "$TRK_BAK"; printf 'policy\t%s\tabsent\n' "$p" >> "$TRK_BAK/manifest.tsv"; TRK_CHANGES=$((TRK_CHANGES + 1))
+    as_root mkdir -p "$dir" && printf '%s\n' "$TRK_POLICY" | as_root tee "$p" >/dev/null || tlog "${Y}     could not write $p${X}"
+  fi
+  return 0; }
+
+TRK_ENVF="${XDG_CONFIG_HOME:-$H/.config}/environment.d/90-cleanup-tracking.conf"
+tenv() { local verb
+  if [ -f "$TRK_ENVF" ]; then tlog "  already off   environment flags   [${TRK_ENVF/#$H/\~}]"; return 0; fi
+  verb="would write"; [ $TRK_APPLY -eq 1 ] && verb="wrote"
+  tlog "$(printf '  %-12s environment flags DISABLE_TELEMETRY=1, DO_NOT_TRACK=1, DISABLE_ERROR_REPORTING=1, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1   [%s]' "$verb" "${TRK_ENVF/#$H/\~}")"
+  if [ $TRK_APPLY -eq 1 ]; then
+    tbackup "$TRK_ENVF"
+    mkdir -p "$(dirname "$TRK_ENVF")"
+    printf '# written by cleanup --tracking (removed by cleanup --tracking --undo)\nDISABLE_TELEMETRY=1\nDO_NOT_TRACK=1\nDISABLE_ERROR_REPORTING=1\nCLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1\n' > "$TRK_ENVF"
+  fi
+  return 0; }
+
+tundo() { local last kind p b
+  tsec "Undo tracking setting changes"
+  last=$(ls -1d "$TRK_BAKROOT"/*/ 2>/dev/null | sort | while read -r d; do [ -f "$d/manifest.tsv" ] && echo "$d"; done | tail -1)
+  if [ -z "$last" ]; then tlog "  no backup found in ${TRK_BAKROOT/#$H/\~} - nothing to undo"; return 0; fi
+  tlog "  restoring from ${last/#$H/\~}"
+  while IFS=$'\t' read -r kind p b; do
+    case "$kind" in
+      file)
+        if [ "$b" = absent ]; then rm -f -- "$p"; tlog "  removed       ${p/#$H/\~} (it did not exist before)"
+        else cp -p -- "$b" "$p"; tlog "  restored      ${p/#$H/\~}"; fi ;;
+      policy)
+        if [ "$(id -u)" -ne 0 ] && ! sudo -n true 2>/dev/null; then tlog "${Y}  needs sudo    remove the policy file:  sudo rm -- $p${X}"
+        else as_root rm -f -- "$p"; tlog "  removed       $p"; fi ;;
+    esac
+  done < "$last/manifest.tsv"
+  mv -- "$last/manifest.tsv" "$last/manifest.undone.tsv"
+  tlog "${G}  done. Log out and back in, and restart browsers and editors, so the old settings are read.${X}"
+  tlog "  Note: deleted tracking files (metrics, crash reports, logs) are not restored; the apps recreate them."
+  return 0; }
+
+tracking_cleanup() {
+  local root pr d x n ff
+  if [ $TRK_UNDO -eq 1 ]; then tundo; tlog "\nLog: ${TRK_LOG/#$H/\~}"; return 0; fi
+  if [ $TRK_APPLY -eq 1 ]; then tlog "${B}Tracking cleanup for browsers and AI apps   [APPLY - tracking data is deleted and telemetry settings are turned off]${X}"
+  else tlog "${B}Tracking cleanup for browsers and AI apps   [PREVIEW (dry run) - nothing is deleted or changed]${X}"; fi
+
+  # ---------------------------------------------------------- DELETE
+  tsec "Delete: tracking data that logins do not need"
+  # Chromium-family browsers: name | process | user-data dir
+  while IFS='|' read -r n x root; do
+    [ -d "$root" ] || continue
+    if running $x; then tlog "${Y}  $n is running - its files are skipped (close it and run again)${X}"; continue; fi
+    tlog "  $n"
+    for d in BrowserMetrics DeferredBrowserMetrics CrashpadMetrics-active.pma CrashpadMetrics.pma "Local Traces"; do tdel "$root/$d"; done
+    for d in "Crash Reports/completed" "Crash Reports/pending" "Crash Reports/new" "Crashpad/reports" "Crashpad/completed" "Crashpad/pending"; do tdel "$root/$d" contents; done
+    for pr in "$root"/Default "$root"/Profile\ *; do
+      [ -d "$pr" ] || continue
+      for d in DIPS DIPS-wal DIPS-shm; do tdel "$pr/$d"; done
+    done
+  done <<EOF
+Chrome|chrome|${XDG_CONFIG_HOME:-$H/.config}/google-chrome
+Chromium|chromium|${XDG_CONFIG_HOME:-$H/.config}/chromium
+Edge|msedge|${XDG_CONFIG_HOME:-$H/.config}/microsoft-edge
+Brave|brave|${XDG_CONFIG_HOME:-$H/.config}/BraveSoftware/Brave-Browser
+EOF
+
+  # Firefox (normal, snap, flatpak)
+  local ffroots=("$H/.mozilla/firefox" "$H/snap/firefox/common/.mozilla/firefox" "$H/.var/app/org.mozilla.firefox/.mozilla/firefox")
+  for ff in "${ffroots[@]}"; do
+    [ -d "$ff" ] || continue
+    if running firefox; then tlog "${Y}  Firefox is running - its files are skipped${X}"; break; fi
+    tlog "  Firefox"
+    tdel "$ff/Pending Pings" contents
+    for d in "Crash Reports/pending" "Crash Reports/submitted" "Crash Reports/events" "Crash Reports/glean"; do tdel "$ff/$d" contents; done
+    for pr in "$ff"/*/ "$ff"/Profiles/*/; do
+      [ -f "$pr/prefs.js" ] || [ -f "$pr/compatibility.ini" ] || continue
+      for d in saved-telemetry-pings datareporting crashes minidumps bounce-tracking-protection.sqlite; do tdel "${pr%/}/$d"; done
+    done
+  done
+
+  # VS Code, Cursor, Antigravity: name | process | config dir
+  while IFS='|' read -r n x d; do
+    [ -d "$d" ] || continue
+    if pgrep -u "$USER_NAME" -x "$x" >/dev/null 2>&1; then tlog "${Y}  $n is running - its files are skipped (close it and run again)${X}"; continue; fi
+    tlog "  $n"
+    tdel "$d/Crashpad" contents
+    tdel "$d/logs" contents
+    tdel "$d/sentry/queue" contents
+    tdel "$d/machineid"
+  done <<EOF
+VS Code|code|${XDG_CONFIG_HOME:-$H/.config}/Code
+Cursor|cursor|${XDG_CONFIG_HOME:-$H/.config}/Cursor
+Antigravity|antigravity|${XDG_CONFIG_HOME:-$H/.config}/Antigravity
+EOF
+  if [ -d "$H/.cursor/ai-tracking" ] && ! pgrep -u "$USER_NAME" -x cursor >/dev/null 2>&1; then tdel "$H/.cursor/ai-tracking" contents; fi
+
+  # Claude desktop and Claude Code
+  d="${XDG_CONFIG_HOME:-$H/.config}/Claude"
+  if [ -d "$d" ]; then
+    if pgrep -u "$USER_NAME" -x claude-desktop >/dev/null 2>&1 || pgrep -u "$USER_NAME" -f '/claude-desktop' >/dev/null 2>&1; then tlog "${Y}  Claude desktop is running - its files are skipped${X}"
+    else tlog "  Claude desktop"; tdel "$d/Crashpad" contents; tdel "$d/logs" contents; tdel "$d/sentry/queue" contents; fi
+  fi
+  [ -d "$H/.claude/debug" ] && { tlog "  Claude Code"; tdel "$H/.claude/debug" contents; }
+  tlog "${B}  total tracking data $( [ $TRK_APPLY -eq 1 ] && echo deleted || echo 'that would be deleted'): $(human "$TRK_BYTES")${X}"
+
+  # ---------------------------------------------------------- HALT
+  tsec "Turn off: telemetry settings (backed up, undo with --tracking --undo)"
+  d="${XDG_CONFIG_HOME:-$H/.config}"
+  [ -d "$d/Code" ] && tsetjson "VS Code telemetry" "$d/Code/User/settings.json" telemetry.telemetryLevel '"off"'
+  [ -f "$H/.vscode/argv.json" ] && tsetjson "VS Code crash reporter" "$H/.vscode/argv.json" enable-crash-reporter false
+  [ -d "$d/Cursor" ] && tsetjson "Cursor telemetry" "$d/Cursor/User/settings.json" telemetry.telemetryLevel '"off"'
+  [ -f "$H/.cursor/argv.json" ] && tsetjson "Cursor crash reporter" "$H/.cursor/argv.json" enable-crash-reporter false
+  [ -d "$d/Antigravity" ] && tsetjson "Antigravity telemetry" "$d/Antigravity/User/settings.json" telemetry.telemetryLevel '"off"'
+  [ -f "$H/.antigravity/argv.json" ] && tsetjson "Antigravity crash reporter" "$H/.antigravity/argv.json" enable-crash-reporter false
+  for ff in "${ffroots[@]}"; do
+    [ -d "$ff" ] || continue
+    for pr in "$ff"/*/ "$ff"/Profiles/*/; do
+      [ -f "$pr/prefs.js" ] || [ -f "$pr/compatibility.ini" ] || continue
+      tfirefox "${pr%/}"
+    done
+  done
+  tenv
+  tpolicy "Chrome metrics upload policy" /etc/opt/chrome/policies/managed/cleanup-tracking.json
+  tpolicy "Edge metrics upload policy" /etc/opt/edge/policies/managed/cleanup-tracking.json
+  tpolicy "Brave metrics upload policy" /etc/brave/policies/managed/cleanup-tracking.json
+
+  if [ $TRK_APPLY -eq 0 ]; then tlog "\n${B}Preview only. To do this, run:  cleanup --tracking --apply${X}"
+  else
+    [ $TRK_CHANGES -gt 0 ] && tlog "\n${G}Settings backup: ${TRK_BAK/#$H/\~}  (undo: cleanup --tracking --undo)${X}"
+    tlog "Log out and back in, and restart browsers and editors, so the new settings take effect."
+  fi
+  tlog "Log: ${TRK_LOG/#$H/\~}"
+  return 0; }
+
+# =============================================================================
 #  MAIN
 # =============================================================================
 if [ $SYS_ONLY -eq 1 ]; then          # root half of --all
@@ -835,6 +1125,24 @@ if [ "$MODE" = protected ]; then
   exit 0
 fi
 
+if [ "$MODE" = tracking ]; then
+  for a in "${@:2}"; do case "$a" in
+    --apply) TRK_APPLY=1 ;;
+    --undo)  TRK_UNDO=1 ;;
+    -y|--yes) TRK_YES=1 ;;
+    -n|--dry-run) TRK_APPLY=0 ;;
+    *) echo "Unknown option for --tracking: $a"; exit 1 ;;
+  esac; done
+  if [ $TRK_APPLY -eq 1 ] && [ $TRK_UNDO -eq 0 ] && [ $TRK_YES -eq 0 ]; then
+    TRK_APPLY=0; tracking_cleanup                      # preview first
+    TRK_LOG="$TRK_LOGDIR/tracking-$TRK_STAMP-apply.log"
+    read -r -p "$(printf '
+  → delete the tracking data listed above and turn these telemetry settings off? [y/N] ')" ans
+    if [[ "${ans,,}" != y && "${ans,,}" != yes ]]; then echo "  cancelled — nothing changed"; exit 0; fi
+    TRK_APPLY=1
+  fi
+  tracking_cleanup; exit 0
+fi
 if [ "$MODE" = status ]; then health_report; exit 0; fi
 if [ "$MODE" = mem ]; then mem_clean "$MEM_DRY"; exit 0; fi
 

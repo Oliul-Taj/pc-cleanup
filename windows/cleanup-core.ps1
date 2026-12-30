@@ -10,13 +10,20 @@
                           installer caches; asks Y/N before every big or optional item
   extra switches:  -NoPrompt (answer No to all questions)  -RebuildSearchIndex  -NoChart
 
+  tracking cleanup (v2.1, see tracking-cleanup.ps1 next to this file):
+  cleanup -Tracking                 preview browser / AI-app tracking data and telemetry settings
+  cleanup -Tracking -Apply          delete that tracking data and turn telemetry settings off
+  cleanup -Tracking -UndoTracking   restore the settings changed by the last -Apply
+  cleanup -ScanDrive D              report only: large folders and risk spots on another drive
+
   Neither option deletes personal files (documents, photos, downloads you didn't approve)
   or core Windows files. Never touched: saved passwords, cookies, logins, history,
   extensions, bank/finance apps, Prefetch (deleting it slows Windows) and the font cache.
   After every run: before/after ring chart + biggest folders, drawn in this console.
 #>
 param([switch]$DryRun, [switch]$User, [switch]$All, [switch]$NoPrompt, [switch]$RebuildSearchIndex,
-      [switch]$NoChart, [switch]$Elevated)
+      [switch]$NoChart, [switch]$Elevated, [switch]$Tracking, [switch]$Apply, [switch]$UndoTracking,
+      [string]$ScanDrive)
 $ErrorActionPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 $Interactive = -not ($DryRun -or $User -or $All)
@@ -164,7 +171,22 @@ function After-Estimate($B) {
     elseif ($A.root.ContainsKey($k)) { $A.root[$k] = [Math]::Max([double]0, $A.root[$k] - $v) } }
   $A }
 
+# ---------------------------------------------------------------- tracking cleanup / drive scan (v2.1)
+# tracking-cleanup.ps1 sits next to this script. cleanup.exe has it appended at the end instead;
+# in that case the request is handled at the end of the appended part ($TrkDeferred).
+$TrkHere = $PSScriptRoot
+if (-not $TrkHere -and $PSCommandPath) { $TrkHere = Split-Path $PSCommandPath -Parent }
+$TrkWanted = [bool]($Tracking -or $UndoTracking -or $ScanDrive)
+$TrkDeferred = $false
+if ($TrkWanted) {
+  $trkFile = Join-Path $TrkHere 'tracking-cleanup.ps1'
+  if (Test-Path -LiteralPath $trkFile) { . $trkFile; Invoke-TrackingRequest; exit 0 }
+  $TrkDeferred = $true
+}
+if ($Apply -and -not $TrkWanted) { Write-Host "-Apply only works together with -Tracking" -ForegroundColor Yellow; exit 1 }
+
 # ================================================================ START
+if (-not $TrkDeferred) {
 $Before = Snapshot
 $mode = 'DRY RUN - nothing is deleted'; if ($User) { $mode = 'USER clean (your files only)' }; if ($All) { $mode = 'FULL clean (user + system, admin)' }
 Write-Host ("Free space on C: before: {0}   [{1}]" -f (Fmt $Before.free), $mode) -ForegroundColor White
@@ -344,3 +366,4 @@ if ($Interactive) {
     elseif ($ans -in 'q','quit','') { break }
     else { Write-Host "    please type 1, one, 2, two or q" } } }
 if ($Elevated) { Read-Host "`nDone. Press Enter to close" | Out-Null }
+}   # end of normal cleanup (skipped when cleanup.exe handles -Tracking at the end)

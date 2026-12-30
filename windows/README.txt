@@ -30,6 +30,15 @@ Step by step (plain "cleanup"):
 
 Direct switches:
    cleanup -DryRun | -User | -All     (+ -NoPrompt, -RebuildSearchIndex, -NoChart)
+
+Tracking cleanup (browser and AI-app tracking, v2.1):
+   cleanup -Tracking                 preview only: lists tracking data and telemetry settings
+   cleanup -Tracking -Apply          delete the listed tracking data, turn telemetry off
+                                     (shows the preview first and asks Y/N)
+   cleanup -Tracking -UndoTracking   restore the settings changed by the last -Apply
+   cleanup -ScanDrive D              report only: large folders and risk spots on drive D
+   Logs: %LOCALAPPDATA%\cleanup\logs\   Backups: %LOCALAPPDATA%\cleanup\tracking-backup\
+   Keep tracking-cleanup.ps1 next to cleanup-core.ps1.
    cleanup.exe --version              (exe only: prints the version)
 
 What it cleans:

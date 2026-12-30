@@ -3,6 +3,12 @@
 All notable changes to this project are documented here. Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [2.1.0] - 2026-12-30
+### Added
+- **Tracking cleanup** for Linux (`--tracking`) and Windows (`-Tracking`): finds browser and AI-app tracking data (Chrome, Edge, Brave, Firefox, VS Code, Cursor, Antigravity, Claude desktop, Claude Code, ChatGPT desktop). Preview by default. `--tracking --apply` / `-Tracking -Apply` deletes tracking data that logins do not need and turns telemetry settings off instead of deleting anything a login depends on. Every settings change is backed up, and `--tracking --undo` / `-Tracking -UndoTracking` restores it. Each run writes a log.
+- **Windows:** `-ScanDrive D` lists large folders and a few risk spots on another drive. Report only, nothing is deleted.
+- **Windows:** `install.bat` and the release zip now include `tracking-cleanup.ps1`; `cleanup.exe` has the tracking module built in.
 ### Changed
 - **Linux:** the Battery health row now spells out the capacities, e.g. full 47.9 Wh, design 51.3 Wh, wear 6.6%. Without upower, the Wh values and power draw are now read from sysfs too. A cycle count of 0 (not reported by the battery) is no longer shown as "cycles 0".
 - **Linux:** the Battery health row always ends with the cycle count, shown as cycles N/A when the battery does not track cycles.

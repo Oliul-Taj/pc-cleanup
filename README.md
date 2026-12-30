@@ -97,6 +97,9 @@ cleanup.exe -All            :: + system leftovers (asks for admin)
 | `--status` | Health panel + suggestions only (read-only, fast) |
 | `--mem` | Show RAM usage and drop kernel caches (asks y/N, needs sudo). `--mem --dry-run` only previews |
 | `--protected` | Review the optional `~/.protected` folder item by item (only if it exists) |
+| `--tracking` | Preview browser and AI-app tracking data and telemetry settings (see below) |
+| `--tracking --apply` | Delete that tracking data and turn the telemetry settings off (asks y/N after the preview) |
+| `--tracking --undo` | Restore the settings changed by the last `--tracking --apply` |
 | `-h`, `--help` | Usage |
 
 Environment: `NO_COLOR=1` turns colors off. `CLEANUP_PROTECT` / `protect.list` add protected paths (see [Configuration](#configuration)).
@@ -111,7 +114,34 @@ Environment: `NO_COLOR=1` turns colors off. `CLEANUP_PROTECT` / `protect.list` a
 | `-NoPrompt` | Answer *No* to every question (safe for scripts) |
 | `-RebuildSearchIndex` | Also delete and rebuild the Windows Search index (`-All`) |
 | `-NoChart` | Skip the chart (faster) |
+| `-Tracking` | Preview browser and AI-app tracking data and telemetry settings (see below) |
+| `-Tracking -Apply` | Delete that tracking data and turn the telemetry settings off (asks Y/N after the preview) |
+| `-Tracking -UndoTracking` | Restore the settings changed by the last `-Tracking -Apply` |
+| `-ScanDrive D` | Report only: large folders and a few risk spots on another drive |
 | `--version` | `cleanup.exe` only: print the version |
+
+## Tracking cleanup (browser and AI apps)
+
+An optional module for Chrome, Edge, Brave and Firefox, and for VS Code, Cursor, Antigravity, Claude desktop, Claude Code and the ChatGPT desktop app. It only runs when you ask for it, and it starts with a preview.
+
+**Deleted** (logins do not need these files):
+- browser usage metrics (`BrowserMetrics`, `DeferredBrowserMetrics`) and browser crash reports
+- the bounce-tracking databases (`DIPS` in Chromium browsers, `bounce-tracking-protection.sqlite` in Firefox)
+- Firefox telemetry pings (`saved-telemetry-pings`, `datareporting`, `Pending Pings`) and Firefox crash reports
+- crash dumps, logs and Sentry queues of VS Code, Cursor, Antigravity and Claude desktop, their telemetry id file (`machineid`), the Cursor AI code-tracking database, and Claude Code debug logs
+
+**Turned off, not deleted** (each change is backed up first):
+- `telemetry.telemetryLevel` set to `off` in the VS Code, Cursor and Antigravity settings, and crash reporting turned off in their `argv.json`
+- Firefox telemetry preferences, added as a marked block in `user.js`
+- the browser policy `MetricsReportingEnabled = false` for Chrome, Edge and Brave (Windows: current user; Linux: system policy folder, needs sudo)
+- environment flags `DISABLE_TELEMETRY`, `DO_NOT_TRACK`, `DISABLE_ERROR_REPORTING` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`
+- on Windows, as administrator: the Connected User Experiences and Telemetry service (`DiagTrack`) and its scheduled tasks
+
+Never touched: cookies, saved logins, `Local State`, tokens, sessions, browser history, extensions and Gemini app data. Files of a browser or editor that is running are skipped.
+
+Logs: Linux `~/.local/state/cleanup/logs/`, Windows `%LOCALAPPDATA%\cleanup\logs\`. Setting backups: Linux `~/.local/state/cleanup/tracking-backup/`, Windows `%LOCALAPPDATA%\cleanup\tracking-backup\`. Undo puts the settings back, but deleted tracking files are not restored; the apps create them again.
+
+On Windows, `tracking-cleanup.ps1` must stay next to `cleanup-core.ps1`. `cleanup.exe` has it built in.
 
 ## Safety guarantees
 - Nothing is deleted in a dry run, and plain `cleanup` always starts with one.
@@ -131,7 +161,7 @@ Linux only, all optional:
 ## Repository layout
 ```
 linux/      cleanup.sh, install.sh
-windows/    cleanup-core.ps1, cleanup.bat, cleanup.cmd, install.bat, build-exe.ps1, README.txt
+windows/    cleanup-core.ps1, tracking-cleanup.ps1, cleanup.bat, cleanup.cmd, install.bat, build-exe.ps1, README.txt
 legacy/     cleanup_v1.sh — the original first script, kept for history (do not use)
 assets/     preview.png
 .github/    workflows/release-windows-exe.yml — builds cleanup.exe on release tags

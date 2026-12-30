@@ -15,6 +15,7 @@ set "DEST=C:\Tools\cleanup"
 if /i "%~1"=="/uninstall" goto uninstall
 if not exist "%DEST%" mkdir "%DEST%"
 copy /Y "%~dp0cleanup-core.ps1" "%DEST%\" >nul
+if exist "%~dp0tracking-cleanup.ps1" copy /Y "%~dp0tracking-cleanup.ps1" "%DEST%\" >nul
 copy /Y "%~dp0cleanup.cmd" "%DEST%\" >nul
 if exist "%~dp0README.txt" copy /Y "%~dp0README.txt" "%DEST%\" >nul
 powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath '%DEST%' | Unblock-File; $d='%DEST%'; $p=[Environment]::GetEnvironmentVariable('Path','Machine'); if (($p -split ';') -notcontains $d) { [Environment]::SetEnvironmentVariable('Path', ($p.TrimEnd(';') + ';' + $d), 'Machine'); Write-Host ('Added ' + $d + ' to the system PATH') } else { Write-Host ('PATH already contains ' + $d) }"

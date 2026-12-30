@@ -18,7 +18,7 @@
 #>
 param(
   [string]$Output  = (Join-Path $PSScriptRoot 'dist\cleanup.exe'),
-  [string]$Version = '2.0.0',
+  [string]$Version = '2.1.0',
   [string]$Icon    = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -39,6 +39,12 @@ try {
   # embedded copy gets a UTF-8 BOM so Windows PowerShell 5.1 always reads it correctly
   $coreCopy = Join-Path $tmp 'cleanup-core.ps1'
   $text = [IO.File]::ReadAllText($Core)
+  # v2.1: the tracking module is appended, so cleanup.exe also supports -Tracking
+  $Trk = Join-Path $PSScriptRoot 'tracking-cleanup.ps1'
+  if (Test-Path -LiteralPath $Trk) {
+    $terr = $null; $null = [System.Management.Automation.Language.Parser]::ParseFile($Trk, [ref]$null, [ref]$terr)
+    if ($terr -and $terr.Count) { $terr | ForEach-Object { Write-Host $_.Message -ForegroundColor Red }; throw 'tracking-cleanup.ps1 has syntax errors - not building.' }
+    $text = $text + "`r`n" + [IO.File]::ReadAllText($Trk) }
   [IO.File]::WriteAllText($coreCopy, $text, (New-Object Text.UTF8Encoding($true)))
 
   # 2) launcher source (C# 5 compatible, so it builds with the csc.exe inside Windows)

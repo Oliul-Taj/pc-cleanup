@@ -8,7 +8,7 @@ on:
       version:
         description: 'Version number to stamp on the exe (e.g. 2.0.0)'
         required: false
-        default: '2.0.0'
+        default: '2.1.0'
 
 permissions:
   contents: write   # needed to attach files to a GitHub Release
@@ -44,8 +44,8 @@ jobs:
       - name: Package release files
         shell: powershell
         run: |
-          Copy-Item windows\cleanup-core.ps1, windows\cleanup.bat, windows\cleanup.cmd, windows\install.bat, windows\README.txt dist\
-          Compress-Archive -Path dist\cleanup-core.ps1, dist\cleanup.bat, dist\cleanup.cmd, dist\install.bat, dist\README.txt -DestinationPath dist\cleanup-windows-scripts.zip -Force
+          Copy-Item windows\cleanup-core.ps1, windows\tracking-cleanup.ps1, windows\cleanup.bat, windows\cleanup.cmd, windows\install.bat, windows\README.txt dist\
+          Compress-Archive -Path dist\cleanup-core.ps1, dist\tracking-cleanup.ps1, dist\cleanup.bat, dist\cleanup.cmd, dist\install.bat, dist\README.txt -DestinationPath dist\cleanup-windows-scripts.zip -Force
           (Get-FileHash dist\cleanup.exe -Algorithm SHA256).Hash.ToLower() + '  cleanup.exe' | Set-Content -Encoding ascii dist\cleanup.exe.sha256
           Get-ChildItem dist | Format-Table Name, Length
 
