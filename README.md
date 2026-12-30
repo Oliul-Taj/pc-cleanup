@@ -15,6 +15,15 @@ I wrote this cleaner in December 2026 because most "PC cleaner" tools are either
 - **One tool, two platforms.** A bash script for Linux and a PowerShell tool (plus an optional single-file `cleanup.exe`) for Windows 10/11.
 - **Free & open source** (MIT). Read every line before you run it.
 
+## Status and comparison
+
+- **Status:** Live release [`v2.0.0`](https://github.com/Oliul-Taj/pc-cleanup/releases/tag/v2.0.0) (Windows `cleanup.exe` and Linux/Windows scripts verified on GitHub Releases).
+- **Collaboration:** Collaboration is invited — open an issue or pull request, or reach out via my [GitHub profile](https://github.com/Oliul-Taj).
+- **Comparison:** Compared to GUI cleaners like [BleachBit](https://www.bleachbit.org/) and [CCleaner](https://www.ccleaner.com/), `pc-cleanup` ships as a single auditable bash script (51.3 KB, zero external dependencies) and PowerShell core, enforces dry-run by default, and skips running apps without touching registry or browser credentials.
+- **Measured benchmark:** Running `bash linux/cleanup.sh --dry-run` across 5 consecutive runs on Ubuntu via [`benchmarks/bench_dryrun.py`](benchmarks/bench_dryrun.py) completed in 27.35 s cold and 5.25–5.98 s warm (median 5.56 s, 79.7% faster after filesystem cache warm-up) with zero files deleted.
+
+![pc-cleanup dry-run benchmark](assets/benchmark-dryrun.png)
+
 ## Contents
 - [Quick start](#quick-start) — [Linux](#linux) · [Windows](#windows)
 - [Features](#features)
