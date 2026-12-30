@@ -28,9 +28,12 @@ if exist "%~dp0README.txt" copy /Y "%~dp0README.txt" "%DEST%\" >nul
 powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath '%DEST%' | Unblock-File; $d='%DEST%'; $p=[Environment]::GetEnvironmentVariable('Path','Machine'); if (($p -split ';') -notcontains $d) { [Environment]::SetEnvironmentVariable('Path', ($p.TrimEnd(';') + ';' + $d), 'Machine'); Write-Host ('Added ' + $d + ' to the system PATH') } else { Write-Host ('PATH already contains ' + $d) }"
 echo.
 echo Installed to %DEST%.  Open a NEW terminal (cmd or PowerShell) and type:  cleanup
-REM  Start Menu entry (never a Desktop shortcut). Written by PowerShell so the
-REM  backslashes in the path are kept and the file gets Windows CRLF line endings.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$sm = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Cleanup.bat'; $t = '%DEST%\cleanup.bat'; [IO.File]::WriteAllText($sm, ('@echo off' + [char]13 + [char]10 + 'call "' + $t + '" %*' + [char]13 + [char]10), [Text.Encoding]::ASCII); Write-Host ('Start Menu entry: ' + $sm)"
+REM  Start Menu entry (never a Desktop shortcut). cmd writes the quotes and
+REM  backslashes literally and ends lines with CRLF.
+set "SM=%ProgramData%\Microsoft\Windows\Start Menu\Programs\Cleanup.bat"
+> "%SM%" echo @echo off
+>> "%SM%" echo call "%DEST%\cleanup.bat" %%*
+echo Start Menu entry: %SM%
 pause
 exit /b
 

@@ -17,21 +17,20 @@ function Say([string]$m) { Write-Host $m; $out.Add($m) }
 
 $U = $env:USERPROFILE
 $Chrome = Join-Path $U 'AppData\Local\Google\Chrome\User Data\Default'
-$MB = 1MB
 # relative to the user profile: size, kind (junk = safe to remove, keep = must stay)
 $seed = [ordered]@{
-  'AppData\Local\Temp\bench-a.tmp'                                   = @(4 * $MB, 'junk')
-  'AppData\Local\Temp\bench-b.tmp'                                   = @(3 * $MB, 'junk')
-  'AppData\Local\Temp\bench-setup.log'                               = @(1 * $MB, 'junk')
-  'AppData\Local\Temp\bench-folder\bench-c.tmp'                      = @(2 * $MB, 'junk')
-  'AppData\Local\Google\Chrome\User Data\Default\Cache\Cache_Data\f_000001' = @(5 * $MB, 'junk')
-  'AppData\Local\Google\Chrome\User Data\Default\Code Cache\js\d_000001'   = @(2 * $MB, 'junk')
-  'AppData\Local\Google\Chrome\User Data\Default\GPUCache\data_1'          = @(1 * $MB, 'junk')
-  'AppData\Local\CrashDumps\bench-app.exe.1234.dmp'                   = @(3 * $MB, 'junk')
-  'AppData\Local\Google\Chrome\User Data\Default\Network\Cookies'         = @(500KB, 'keep')
-  'AppData\Local\Google\Chrome\User Data\Default\Login Data'               = @(300KB, 'keep')
-  'AppData\Local\Google\Chrome\User Data\Default\History'                  = @(700KB, 'keep')
-  'Documents\bench-notes.txt'                                         = @(10KB, 'keep')
+  'AppData\Local\Temp\bench-a.tmp'                                   = @(4194304, 'junk')
+  'AppData\Local\Temp\bench-b.tmp'                                   = @(3145728, 'junk')
+  'AppData\Local\Temp\bench-setup.log'                               = @(1048576, 'junk')
+  'AppData\Local\Temp\bench-folder\bench-c.tmp'                      = @(2097152, 'junk')
+  'AppData\Local\Google\Chrome\User Data\Default\Cache\Cache_Data\f_000001' = @(5242880, 'junk')
+  'AppData\Local\Google\Chrome\User Data\Default\Code Cache\js\d_000001'   = @(2097152, 'junk')
+  'AppData\Local\Google\Chrome\User Data\Default\GPUCache\data_1'          = @(1048576, 'junk')
+  'AppData\Local\CrashDumps\bench-app.exe.1234.dmp'                   = @(3145728, 'junk')
+  'AppData\Local\Google\Chrome\User Data\Default\Network\Cookies'         = @(512000, 'keep')
+  'AppData\Local\Google\Chrome\User Data\Default\Login Data'               = @(307200, 'keep')
+  'AppData\Local\Google\Chrome\User Data\Default\History'                  = @(716800, 'keep')
+  'Documents\bench-notes.txt'                                         = @(10240, 'keep')
 }
 function Write-Seed {
   foreach ($rel in $seed.Keys) {
@@ -60,7 +59,7 @@ function Measure-Seed {
   }
   return $r
 }
-function FmtMB([int64]$b) { '{0:N1} MB' -f ($b / $MB) }
+function FmtMB([int64]$b) { '{0:N1} MB' -f ($b / 1MB) }
 
 $core = Join-Path $RepoRoot 'windows\cleanup-core.ps1'
 $chromeRunning = [bool](Get-Process -Name chrome -ErrorAction SilentlyContinue)
