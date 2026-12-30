@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  cleanup — safe disk cleanup + system health panel for Linux (v2.0)
+#  cleanup — safe disk cleanup + system health panel for Linux (v2.1)
 #
 #  cleanup              step by step: dry run first, then you choose 1 / 2 / 3 / q
 #  cleanup --dry-run    (-n) only show what WOULD be freed, delete nothing

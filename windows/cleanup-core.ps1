@@ -1,5 +1,5 @@
 <#
-  cleanup-core.ps1 - safe, free, open-source Windows system-drive (C:) cleanup  (v2.0)
+  cleanup-core.ps1 - safe, free, open-source Windows system-drive (C:) cleanup  (v2.1)
   A no-bloat alternative to CCleaner: no installer, no ads, no telemetry. Windows 10 / 11.
 
   cleanup              step by step: dry run first, then choose 1 / 2 / q
