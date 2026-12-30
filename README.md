@@ -310,14 +310,19 @@ Linux only, all optional:
 ## Repository layout
 ```
 linux/      cleanup.sh, install.sh
-windows/    cleanup-core.ps1, tracking-cleanup.ps1, cleanup.bat, cleanup.cmd, install.bat, build-exe.ps1, README.txt
+macos/      cleanup.sh
+windows/    cleanup-core.ps1, protect-cleanup.ps1, malware-fix.ps1, tracking-cleanup.ps1, remove-ccleaner.ps1,
+            cleanup.bat, cleanup.cmd, install.bat, build-exe.ps1, README.txt
+rules/      protect-rules.json — rules for the AI-spyware and malware protection scan
+tests/      linux_test.sh — Linux dry-run, install and uninstall tests
 legacy/     cleanup_v1.sh — the original first script, kept for history (do not use)
-assets/     preview.png
-.github/    workflows/release-windows-exe.yml — builds cleanup.exe on release tags
+assets/     preview images
+docs/       WHY_PC_CLEANUP.md
+.github/    workflows: Windows and macOS tests, Linux tests, and release-windows-exe.yml (builds cleanup.exe on release tags)
 ```
 
 ### Publishing a release (maintainers)
-Push a tag like `v2.0.0`. The *Build Windows cleanup.exe* workflow builds `cleanup.exe` on `windows-latest`, writes a SHA-256 file and attaches both (plus a zip of the scripts) to the GitHub Release. You can also run it manually from the *Actions* tab.
+Push a tag like `v2.3.0`. The *Build Windows cleanup.exe* workflow builds `cleanup.exe` on `windows-latest`, writes a SHA-256 file and attaches both (plus a zip of the scripts) to the GitHub Release. You can also run it manually from the *Actions* tab.
 
 ## Contributing
 Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Version history is in [CHANGELOG.md](CHANGELOG.md).

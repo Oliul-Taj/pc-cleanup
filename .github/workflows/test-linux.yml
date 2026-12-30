@@ -1,0 +1,24 @@
+name: Test Linux script
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ShellCheck (errors only; existing warnings are listed)
+        run: |
+          shellcheck --severity=warning linux/cleanup.sh linux/install.sh || true
+          shellcheck --severity=error linux/cleanup.sh linux/install.sh tests/linux_test.sh
+
+      - name: Linux tests (temporary home, dry runs, install and uninstall)
+        run: bash tests/linux_test.sh
